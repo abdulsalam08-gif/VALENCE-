@@ -1422,6 +1422,9 @@ BEGIN
     IF v_data->>'status' NOT IN ('success', 'completed') THEN
       RETURN jsonb_build_object('error', 'Paystack transaction not successful: ' || coalesce(v_data->>'status', 'unknown'));
     END IF;
+    IF upper(v_data->>'currency') IS DISTINCT FROM 'NGN' THEN
+      RETURN jsonb_build_object('error', 'Paystack currency mismatch.');
+    END IF;
     IF upper(v_data->>'reference') IS DISTINCT FROM upper(p_reference) THEN
       RETURN jsonb_build_object('error', 'Paystack reference mismatch.');
     END IF;
