@@ -382,8 +382,21 @@ async function handleLevelUnlockSuccess(reference, paystackAmount, paystackCurre
   if (txnErr) return null;
 
   // Grant the fee unlock idempotently (check by profile + level + reference).
-  const levelId = txn.payload?.examination_level_id;
-  const programmeId = txn.payload?.programme_id;
+  // The create_level_unlock_payment RPC stores the payload as
+  // { level_id, amount_ngn } — the key is "level_id", NOT "examination_level_id",
+  // and programme_id is NOT stored in the payload. We read level_id from the
+  // payload and look up the programme_id from the examination_levels table.
+  const levelId = txn.payload?.level_id || txn.payload?.examination_level_id;
+  let programmeId = txn.payload?.programme_id;
+  if (levelId && !programmeId) {
+    // Look up the programme_id from the examination_levels table.
+    const { data: levelRow } = await supabase
+      .from('examination_levels')
+      .select('programme_id')
+      .eq('id', levelId)
+      .maybeSingle();
+    programmeId = levelRow?.programme_id;
+  }
   if (levelId && programmeId) {
     const { data: existingUnlock } = await supabase
       .from('student_fee_unlocks')

@@ -1396,7 +1396,61 @@ BEGIN
     RETURN jsonb_build_object('error', 'Paystack is not configured server-side. Payment cannot be verified without the Paystack secret key.');
   END IF;
 
-  -- Server-side verification via pg_net
+  -- PHASE 3 FIX: completion logic. If a verify job is already in flight,
+  -- read its result, validate, and mark the order paid. Otherwise issue a
+  -- new job (and set the order's paystack_reference so the webhook can
+  -- match the order by reference).
+  IF v_order.paystack_verify_job IS NOT NULL THEN
+    SELECT status_code, content, timed_out, error_msg INTO v_status, v_content, v_timed_out, v_err
+    FROM net._http_response WHERE id = v_order.paystack_verify_job;
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object('status', 'verifying', 'order_id', v_order.id, 'message', 'Paystack verification in progress. Retrying...');
+    END IF;
+    IF v_timed_out OR v_err IS NOT NULL THEN
+      UPDATE public.orders SET paystack_verify_job = NULL, updated_at = now() WHERE id = v_order.id;
+      RETURN jsonb_build_object('error', 'Paystack verification timed out. Please retry.');
+    END IF;
+    IF v_status IS NULL OR v_status <> 200 THEN
+      v_body := coalesce(v_content::jsonb, '{}'::jsonb);
+      RETURN jsonb_build_object('error', 'Paystack verification failed: ' || coalesce(v_body->>'message', 'HTTP ' || coalesce(v_status::text, 'unknown error')));
+    END IF;
+    v_body := coalesce(v_content::jsonb, '{}'::jsonb);
+    v_data := coalesce(v_body->'data', '{}'::jsonb);
+    IF v_body->>'status' IS DISTINCT FROM 'true' THEN
+      RETURN jsonb_build_object('error', 'Paystack verification failed: ' || coalesce(v_body->>'message', 'transaction not successful'));
+    END IF;
+    IF v_data->>'status' NOT IN ('success', 'completed') THEN
+      RETURN jsonb_build_object('error', 'Paystack transaction not successful: ' || coalesce(v_data->>'status', 'unknown'));
+    END IF;
+    IF upper(v_data->>'reference') IS DISTINCT FROM upper(p_reference) THEN
+      RETURN jsonb_build_object('error', 'Paystack reference mismatch.');
+    END IF;
+    IF coalesce((v_data->>'amount')::int, -1) <> v_order.total_ngn * 100 THEN
+      RETURN jsonb_build_object('error', 'Paystack amount mismatch.');
+    END IF;
+    -- Verification succeeded: mark the order paid, create payment + receipt.
+    v_now := now();
+    -- Set paystack_reference if not already set (idempotent).
+    UPDATE public.orders SET status = 'paid', paystack_reference = coalesce(v_order.paystack_reference, p_reference), paid_at = v_now, paystack_verify_job = NULL, updated_at = v_now WHERE id = v_order.id;
+    -- Create the payment record (idempotent).
+    SELECT id INTO v_existing_payment FROM public.payments p WHERE p.paystack_reference = p_reference AND p.profile_id = v_profile_id ORDER BY p.created_at DESC LIMIT 1;
+    IF v_existing_payment IS NULL THEN
+      INSERT INTO public.payments (profile_id, amount_ngn, currency, reference, paystack_reference, payment_type, status, payload, verified_at)
+      VALUES (v_profile_id, v_order.total_ngn, 'NGN', p_reference, p_reference, 'store_order', 'succeeded', jsonb_build_object('order_id', v_order.id, 'server_verified', true), v_now);
+    END IF;
+    -- Create the receipt (idempotent).
+    SELECT r.receipt_number INTO v_existing_receipt FROM public.receipts r WHERE r.order_id = v_order.id LIMIT 1;
+    IF v_existing_receipt IS NULL THEN
+      v_rand := upper(substr(md5(gen_random_uuid()::text), 1, 6));
+      INSERT INTO public.receipts (profile_id, order_id, receipt_number, amount_ngn, receipt_url)
+      VALUES (v_profile_id, v_order.id, 'VLR-' || to_char(v_now, 'YYYYMMDD') || '-' || v_rand, v_order.total_ngn, NULL);
+      SELECT r.receipt_number INTO v_existing_receipt FROM public.receipts r WHERE r.order_id = v_order.id ORDER BY r.created_at DESC LIMIT 1;
+    END IF;
+    RETURN jsonb_build_object('payment_id', v_existing_payment, 'receipt_number', coalesce(v_existing_receipt, ''), 'receipt_url', NULL, 'amount_ngn', v_order.total_ngn, 'order_id', v_order.id, 'status', 'paid', 'paystack_reference', p_reference, 'server_verified', true);
+  END IF;
+
+  -- No job in flight: issue a new verification job and set the order's
+  -- paystack_reference so the webhook can match the order by reference.
   v_job := net.http_post(
     'https://api.paystack.co/transaction/verify/' || p_reference,
     '{}'::jsonb,
@@ -1404,7 +1458,7 @@ BEGIN
     jsonb_build_object('Authorization', 'Bearer ' || v_secret, 'Content-Type', 'application/json'),
     30000
   );
-  UPDATE public.payment_transactions SET status = 'verifying', paystack_verify_job = v_job, updated_at = now() WHERE reference = v_order.paystack_reference;
+  UPDATE public.orders SET paystack_reference = p_reference, paystack_verify_job = v_job, updated_at = now() WHERE id = v_order.id;
   RETURN jsonb_build_object('status', 'verifying', 'order_id', v_order.id, 'message', 'Paystack verification in progress. Retrying...');
 END;
 $function$;
