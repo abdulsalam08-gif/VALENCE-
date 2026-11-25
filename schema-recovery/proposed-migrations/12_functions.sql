@@ -1348,9 +1348,8 @@ BEGIN
     RETURN jsonb_build_object('error', 'Paystack is not configured server-side.');
   END IF;
 
-  v_job := net.http_post(
+  v_job := net.http_get(
     'https://api.paystack.co/transaction/verify/' || p_reference,
-    '{}'::jsonb,
     '{}'::jsonb,
     jsonb_build_object('Authorization', 'Bearer ' || v_secret, 'Content-Type', 'application/json'),
     30000
@@ -1498,9 +1497,8 @@ BEGIN
 
   -- No job in flight: issue a new verification job and set the order's
   -- paystack_reference so the webhook can match the order by reference.
-  v_job := net.http_post(
+  v_job := net.http_get(
     'https://api.paystack.co/transaction/verify/' || p_reference,
-    '{}'::jsonb,
     '{}'::jsonb,
     jsonb_build_object('Authorization', 'Bearer ' || v_secret, 'Content-Type', 'application/json'),
     30000
