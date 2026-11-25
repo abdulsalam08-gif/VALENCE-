@@ -104,7 +104,7 @@ BEGIN
   END IF;
 
   FOR v_item IN SELECT * FROM jsonb_array_elements(p_items) LOOP
-    SELECT p.id, p.name, p.product_type, p.is_available, el.name AS level_name
+    SELECT p.id, p.name, p.product_type, p.is_available, el.level_name AS level_name
     INTO v_product
     FROM public.products p
     LEFT JOIN public.examination_levels el ON el.id = p.examination_level_id
@@ -246,7 +246,7 @@ BEGIN
   SELECT coalesce(jsonb_agg(jsonb_build_object(
       'id', e.id,
       'level_id', e.examination_level_id,
-      'level_name', lvl.name,
+      'level_name', lvl.level_name,
       'level_code', lvl.code,
       'course_ids', e.course_ids,
       'status', e.status,
@@ -271,7 +271,7 @@ BEGIN
   IF p_level_ref IS NULL OR length(trim(p_level_ref)) = 0 THEN
     RETURN jsonb_build_object('error', 'Level reference is required.');
   END IF;
-  SELECT id, code, name, unlock_fee_ngn, programme_id INTO v_level
+  SELECT id, code, level_name AS name, unlock_fee_ngn, programme_id INTO v_level
   FROM public.examination_levels
   WHERE lower(trim(p_level_ref)) = code
      OR (p_level_ref ~ '^[0-9a-fA-F]{8}-' AND id = p_level_ref::uuid);
