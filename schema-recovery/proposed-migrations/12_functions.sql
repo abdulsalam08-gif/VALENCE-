@@ -1243,11 +1243,16 @@ DECLARE
   v_job bigint;
   v_status int;
   v_content text;
+  v_timed_out boolean;
+  v_err text;
   v_body jsonb;
+  v_data jsonb;
   v_unlock uuid;
   v_receipt_no text;
   v_i int;
   v_level_id uuid;
+  v_programme_id uuid;
+  v_now timestamptz := now();
 BEGIN
   SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
   IF v_profile_id IS NULL THEN
@@ -1267,7 +1272,7 @@ BEGIN
   -- Retry path: status 'verifying' means a previous call scheduled a job
   IF v_txn.status = 'verifying' AND v_txn.paystack_verify_job IS NOT NULL THEN
     FOR v_i IN 1..8 LOOP
-      SELECT status_code, content INTO v_status, v_content FROM net._http_response WHERE id = v_txn.paystack_verify_job;
+      SELECT status_code, content, timed_out, error_msg INTO v_status, v_content, v_timed_out, v_err FROM net._http_response WHERE id = v_txn.paystack_verify_job;
       IF FOUND THEN
         EXIT;
       END IF;
@@ -1276,27 +1281,55 @@ BEGIN
     IF v_status IS NULL THEN
       RETURN jsonb_build_object('status', 'verifying', 'transaction_id', v_txn.id, 'message', 'Paystack verification is still in progress — retrying...');
     END IF;
+    IF v_timed_out OR v_err IS NOT NULL THEN
+      UPDATE public.payment_transactions SET status = 'verifying', paystack_verify_job = NULL, updated_at = now() WHERE id = v_txn.id;
+      RETURN jsonb_build_object('error', 'Paystack verification timed out. Please retry.');
+    END IF;
     IF v_status <> 200 THEN
       v_body := coalesce(v_content::jsonb, '{}'::jsonb);
       UPDATE public.payment_transactions SET status = 'failed', updated_at = now() WHERE id = v_txn.id;
       RETURN jsonb_build_object('error', 'Paystack verification failed: ' || coalesce(v_body->'message', 'HTTP ' || v_status::text));
     END IF;
     v_body := coalesce(v_content::jsonb, '{}'::jsonb);
-    IF (v_body->>'status') NOT IN ('success', 'successful') THEN
+    v_data := coalesce(v_body->'data', '{}'::jsonb);
+    -- Validate outer status (Paystack returns boolean true on success)
+    IF v_body->>'status' IS DISTINCT FROM 'true' THEN
       UPDATE public.payment_transactions SET status = 'failed', verified_at = now(), updated_at = now() WHERE id = v_txn.id;
-      RETURN jsonb_build_object('error', 'The Paystack transaction was not successful: ' || coalesce(v_body->>'status', 'unknown'));
+      RETURN jsonb_build_object('error', 'Paystack verification failed: ' || coalesce(v_body->>'message', 'transaction not successful'));
     END IF;
-    -- Finalize: mark paid + create the level unlock + receipt
+    -- Validate inner transaction status
+    IF v_data->>'status' NOT IN ('success', 'completed') THEN
+      UPDATE public.payment_transactions SET status = 'failed', verified_at = now(), updated_at = now() WHERE id = v_txn.id;
+      RETURN jsonb_build_object('error', 'Paystack transaction not successful: ' || coalesce(v_data->>'status', 'unknown'));
+    END IF;
+    -- Validate currency
+    IF upper(v_data->>'currency') IS DISTINCT FROM 'NGN' THEN
+      UPDATE public.payment_transactions SET status = 'failed', verified_at = now(), updated_at = now() WHERE id = v_txn.id;
+      RETURN jsonb_build_object('error', 'Paystack currency mismatch.');
+    END IF;
+    -- Validate reference
+    IF upper(v_data->>'reference') IS DISTINCT FROM upper(p_reference) THEN
+      UPDATE public.payment_transactions SET status = 'failed', verified_at = now(), updated_at = now() WHERE id = v_txn.id;
+      RETURN jsonb_build_object('error', 'Paystack reference mismatch.');
+    END IF;
+    -- Validate amount (kobo)
+    IF coalesce((v_data->>'amount')::int, -1) <> v_txn.amount_ngn * 100 THEN
+      UPDATE public.payment_transactions SET status = 'failed', verified_at = now(), updated_at = now() WHERE id = v_txn.id;
+      RETURN jsonb_build_object('error', 'Paystack amount mismatch.');
+    END IF;
+    -- Finalize: mark successful + create the level unlock + receipt
     UPDATE public.payment_transactions
-    SET status = 'successful', paystack_reference = coalesce(v_body->>'reference', v_txn.reference), verified_at = now(), updated_at = now(), paystack_verify_job = NULL
+    SET status = 'successful', paystack_reference = coalesce(v_data->>'reference', v_txn.reference), verified_at = v_now, updated_at = v_now, paystack_verify_job = NULL
     WHERE id = v_txn.id
-    RETURNING id, payload, amount_ngn INTO v_txn;
+    RETURNING id, payload, amount_ngn, paystack_reference INTO v_txn;
     v_level_id := (v_txn.payload->>'level_id')::uuid;
-    INSERT INTO public.student_fee_unlocks (profile_id, examination_level_id, amount_paid_ngn, paystack_reference, payment_status, payment_verified_at)
-    VALUES (v_profile_id, v_level_id, v_txn.amount_ngn, coalesce(v_body->>'reference', v_txn.paystack_reference), 'successful', now())
+    -- Resolve programme_id from examination_levels (required by student_fee_unlocks)
+    SELECT programme_id INTO v_programme_id FROM public.examination_levels WHERE id = v_level_id;
+    INSERT INTO public.student_fee_unlocks (profile_id, programme_id, examination_level_id, amount_paid_ngn, paystack_reference, payment_status, payment_verified_at)
+    VALUES (v_profile_id, v_programme_id, v_level_id, v_txn.amount_ngn, coalesce(v_data->>'reference', v_txn.paystack_reference), 'successful', v_now)
     ON CONFLICT (profile_id, examination_level_id) DO NOTHING
     RETURNING id INTO v_unlock;
-    v_receipt_no := 'VLR-' || to_char(now(), 'YYYYMMDD') || '-' || upper(substr(md5(gen_random_uuid()::text), 1, 6));
+    v_receipt_no := 'VLR-' || to_char(v_now, 'YYYYMMDD') || '-' || upper(substr(md5(gen_random_uuid()::text), 1, 6));
     INSERT INTO public.payment_receipts (profile_id, transaction_id, receipt_number, amount_ngn)
     VALUES (v_profile_id, v_txn.id, v_receipt_no, v_txn.amount_ngn);
     RETURN jsonb_build_object(
@@ -1450,6 +1483,17 @@ BEGIN
       SELECT r.receipt_number INTO v_existing_receipt FROM public.receipts r WHERE r.order_id = v_order.id ORDER BY r.created_at DESC LIMIT 1;
     END IF;
     RETURN jsonb_build_object('payment_id', v_existing_payment, 'receipt_number', coalesce(v_existing_receipt, ''), 'receipt_url', NULL, 'amount_ngn', v_order.total_ngn, 'order_id', v_order.id, 'status', 'paid', 'paystack_reference', p_reference, 'server_verified', true);
+  END IF;
+
+  -- Reference-reuse detection (Phase 3B): ensure no other order already
+  -- uses this reference. The UNIQUE constraint on orders.paystack_reference
+  -- provides a database-level guarantee; this explicit check returns a clean
+  -- error instead of a raw SQL constraint violation.
+  IF EXISTS (
+    SELECT 1 FROM public.orders
+    WHERE paystack_reference = p_reference AND id <> v_order.id
+  ) THEN
+    RETURN jsonb_build_object('error', 'This payment reference is already associated with another order.');
   END IF;
 
   -- No job in flight: issue a new verification job and set the order's
