@@ -1,6 +1,6 @@
 import React from 'react';
 import { Navigate } from 'react-router-dom';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../context/PlatformContext';
 import PortalGatewayPage from './PortalGatewayPage';
 import AdvertiserHubPage from './AdvertiserHubPage';
 

@@ -1,13 +1,14 @@
 import React from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
-import { Home, BookOpen, Scale, Trophy, ShoppingBag } from 'lucide-react';
-import { useAuth, useCart, usePublicData, useUi } from '../../context/PlatformContext';
+import { Home, MessageSquare, Users, Megaphone, ShoppingBag } from 'lucide-react';
+import { useCart } from '../../context/PlatformContext';
 
+// Primary navigation — exactly these 5 items, aligned with the desktop header.
 const TABS = [
   { label: 'Home', to: '/', icon: Home, exact: true },
-  { label: 'Programmes', to: '/programmes', icon: BookOpen },
-  { label: 'Exemptions', to: '/programmes/ican/exemptions', icon: Scale },
-  { label: 'Compete', to: '/competitions', icon: Trophy },
+  { label: 'Messages', to: '/messages', icon: MessageSquare },
+  { label: 'Community', to: '/community', icon: Users },
+  { label: 'Announcements', to: '/announcements', icon: Megaphone },
   { label: 'Store', to: '/store', icon: ShoppingBag, showCart: true },
 ];
 

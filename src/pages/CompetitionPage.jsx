@@ -5,7 +5,7 @@ import {
   CheckCircle2, Award, ScrollText, ArrowLeft, Loader2, CalendarDays,
   Users, School, Flag,
 } from 'lucide-react';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../context/PlatformContext';
 import { useToast } from '../context/ToastContext';
 import Badge from '../components/ui/Badge';
 import {
@@ -331,14 +331,16 @@ function MyParticipation({ competitionId, onStartExam }) {
 /* Leaderboard                                                         */
 /* ------------------------------------------------------------------ */
 
-function Leaderboard({ competitionId }) {
+function Leaderboard({ competitionId, prizes }) {
   const [type, setType] = useState('individual');
   const [rows, setRows] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [schoolFilter, setSchoolFilter] = useState('');
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setSchoolFilter('');
     fetchLeaderboard(competitionId, type)
       .then((data) => { if (!cancelled) setRows(data); })
       .catch(() => { if (!cancelled) setRows([]); })
@@ -352,49 +354,198 @@ function Leaderboard({ competitionId }) {
     { id: 'institution', label: 'Institutions' },
   ];
 
+  const isInstitutionView = type === 'institution';
+
+  // Unique institutions present in the current standings (for the school filter)
+  const institutions = useMemo(() => {
+    if (!rows) return [];
+    const seen = new Map();
+    rows.forEach((r) => {
+      const inst = r.institution_name || (type === 'team' ? r.team_name : '');
+      if (inst && !seen.has(inst)) seen.set(inst, true);
+    });
+    return Array.from(seen.keys()).sort();
+  }, [rows, type]);
+
+  // Standings list filtered by the selected school (individual / team views)
+  const filteredRows = useMemo(() => {
+    if (!rows) return rows;
+    if (isInstitutionView || !schoolFilter) return rows;
+    return rows.filter((r) => (r.institution_name || '') === schoolFilter);
+  }, [rows, schoolFilter, isInstitutionView]);
+
+  // Podium = top 3 of the full standings (the competition champions)
+  const podium = useMemo(() => {
+    if (!rows || rows.length === 0) return [];
+    return rows.slice(0, 3);
+  }, [rows]);
+
+  const prizeForRank = (rank) => {
+    if (!prizes) return null;
+    return rank === 1 ? prizes.firstPrize : rank === 2 ? prizes.secondPrize : rank === 3 ? prizes.thirdPrize : null;
+  };
+
+  const nameFor = (r) =>
+    type === 'individual' ? r.display_name : type === 'team' ? r.team_name : r.institution_name;
+
   return (
-    <div className="rounded-2xl border border-white/[0.08] bg-white/[0.02] p-5">
-      <div className="mb-4 flex flex-wrap gap-2">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => setType(t.id)}
-            className={`rounded-lg px-3.5 py-1.5 text-sm font-medium transition ${type === t.id ? 'bg-[#16C784] text-[#06130D]' : 'border border-white/[0.08] text-[#9AA4B2] hover:bg-white/[0.04]'}`}
-          >
-            {t.label}
-          </button>
-        ))}
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setType(t.id)}
+              className={`rounded-lg px-3.5 py-1.5 text-sm font-medium transition ${type === t.id ? 'bg-[#16C784] text-[#06130D]' : 'border border-white/[0.08] text-[#9AA4B2] hover:bg-white/[0.04]'}`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* School / polytechnic filter — segment standings by institution */}
+        {!isInstitutionView && institutions.length > 1 && (
+          <div className="flex items-center gap-2">
+            <School className="h-4 w-4 text-[#16C784] shrink-0" />
+            <select
+              value={schoolFilter}
+              onChange={(e) => setSchoolFilter(e.target.value)}
+              className="v-input text-xs max-w-[220px]"
+            >
+              <option value="">All schools</option>
+              {institutions.map((inst) => (
+                <option key={inst} value={inst}>
+                  {inst}
+                </option>
+              ))}
+            </select>
+            {schoolFilter && (
+              <button
+                type="button"
+                onClick={() => setSchoolFilter('')}
+                className="text-xs font-semibold text-[#16C784] hover:underline"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
       </div>
+
       {loading ? (
-        <div className="p-6 text-center text-[#9AA4B2]"><Loader2 className="mx-auto h-6 w-6 animate-spin" /></div>
+        <div className="rounded-2xl border border-white/[0.08] bg-white/[0.02] p-6 text-center text-[#9AA4B2]">
+          <Loader2 className="mx-auto h-6 w-6 animate-spin" />
+        </div>
       ) : !rows || rows.length === 0 ? (
-        <p className="p-6 text-center text-sm text-[#9AA4B2]">No entries yet — results are published once approved.</p>
+        <div className="rounded-2xl border border-white/[0.08] bg-white/[0.02] p-6 text-center text-sm text-[#9AA4B2]">
+          No entries yet — results are published once approved.
+        </div>
       ) : (
-        <ol className="space-y-2">
-          {rows.map((r) => {
-            const rankStyle = RANK_STYLE[r.rank_position];
-            const name = type === 'individual' ? r.display_name : type === 'team' ? r.team_name : r.institution_name;
-            return (
-              <li key={r.rank_position + r.profile_id + r.team_id + r.institution_id} className="flex items-center gap-3 rounded-xl border border-white/[0.06] px-4 py-3">
-                <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border text-sm font-bold ${rankStyle ? rankStyle.ring : 'border-white/[0.08] text-[#9AA4B2]'}`}>
-                  {r.rank_position}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-white">{name || '—'}</p>
-                  <p className="truncate text-[11px] text-[#9AA4B2]">{r.institution_name || r.team_name || '—'}</p>
-                </div>
-                {r.verified ? <Badge variant="verified">Verified</Badge> : <Badge variant="neutral">Pending</Badge>}
-                <span className="font-mono font-bold text-[#16C784]">{r.score}</span>
-              </li>
-            );
-          })}
-        </ol>
+        <>
+          {/* PODIUM SHOWCASE — top 3 champions with prizes */}
+          {podium.length > 0 && (
+            <div className="rounded-2xl border border-[#16C784]/20 bg-gradient-to-br from-[#16C784]/[0.06] to-transparent p-5">
+              <div className="mb-4 flex items-center gap-2">
+                <Trophy className="h-4 w-4 text-[#16C784]" />
+                <h3 className="text-sm font-bold text-white">Podium — Top Performers</h3>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {podium.map((r, idx) => {
+                  const rank = r.rank_position;
+                  const st = RANK_STYLE[rank];
+                  const prize = prizeForRank(rank);
+                  return (
+                    <div
+                      key={rank + (r.profile_id || '') + (r.team_id || '') + (r.institution_id || '')}
+                      className={`rounded-xl border p-4 flex flex-col items-center text-center gap-2 ${
+                        rank === 1 ? 'border-[#16C784]/50 bg-[#16C784]/[0.08]' : 'border-white/[0.08] bg-white/[0.02]'
+                      }`}
+                    >
+                      <span className="text-3xl">{st?.icon || '🏅'}</span>
+                      <span className={`text-[10px] font-bold uppercase tracking-widest ${rank === 1 ? 'text-[#16C784]' : 'text-[#9AA4B2]'}`}>
+                        {st?.label || `#${rank}`}
+                      </span>
+                      <p className="text-sm font-bold text-white truncate w-full">{nameFor(r) || '—'}</p>
+                      <p className="text-[11px] text-[#9AA4B2] truncate w-full">
+                        {r.institution_name || r.team_name || '—'}
+                      </p>
+                      <div className="flex items-center gap-1.5 mt-1">
+                        <span className="font-mono font-bold text-[#16C784]">{r.score}</span>
+                        {r.verified ? <Badge variant="verified">Verified</Badge> : null}
+                      </div>
+                      {prize != null && (
+                        <p className="text-[11px] font-semibold text-[#F5A623] mt-1">
+                          🏆 {formatNaira(prize)}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* STANDINGS — full list, optionally segmented by school */}
+          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.02] p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white">
+                {isInstitutionView ? 'Institution Standings' : 'Full Standings'}
+              </h3>
+              {!isInstitutionView && schoolFilter && (
+                <span className="text-[11px] text-[#9AA4B2]">
+                  {filteredRows.length} of {rows.length} · {schoolFilter}
+                </span>
+              )}
+            </div>
+            {filteredRows.length === 0 ? (
+              <p className="p-6 text-center text-sm text-[#9AA4B2]">
+                No entries for this school yet.
+              </p>
+            ) : (
+              <ol className="space-y-2">
+                {filteredRows.map((r) => {
+                  const rankStyle = RANK_STYLE[r.rank_position];
+                  const name = nameFor(r);
+                  return (
+                    <li
+                      key={r.rank_position + (r.profile_id || '') + (r.team_id || '') + (r.institution_id || '')}
+                      className={`flex items-center gap-3 rounded-xl border px-4 py-3 ${
+                        isInstitutionView
+                          ? 'border-white/[0.06] bg-white/[0.02]'
+                          : 'border-white/[0.06]'
+                      }`}
+                    >
+                      <div
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border text-sm font-bold ${
+                          rankStyle ? rankStyle.ring : 'border-white/[0.08] text-[#9AA4B2]'
+                        }`}
+                      >
+                        {r.rank_position}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-white">{name || '—'}</p>
+                        <p className="truncate text-[11px] text-[#9AA4B2]">
+                          {r.institution_name || r.team_name || '—'}
+                        </p>
+                      </div>
+                      {r.verified ? (
+                        <Badge variant="verified">Verified</Badge>
+                      ) : (
+                        <Badge variant="neutral">Pending</Badge>
+                      )}
+                      <span className="font-mono font-bold text-[#16C784]">{r.score}</span>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </div>
+        </>
       )}
     </div>
   );
 }
 
-/* ------------------------------------------------------------------ */
 /* Main page                                                           */
 /* ------------------------------------------------------------------ */
 
@@ -589,7 +740,7 @@ export default function CompetitionPage() {
           </div>
         )}
 
-        {tab === 'leaderboard' && <Leaderboard competitionId={id} />}
+        {tab === 'leaderboard' && <Leaderboard competitionId={id} prizes={prizes} />}
 
         {tab === 'my' && <MyParticipation competitionId={id} onStartExam={() => setTab('my')} />}
 

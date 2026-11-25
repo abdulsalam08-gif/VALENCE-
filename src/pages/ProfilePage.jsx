@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../context/PlatformContext';
 import { useToast } from '../context/ToastContext';
 import AvatarUploader from '../components/ui/AvatarUploader';
 import GalleryUploader from '../components/ui/GalleryUploader';

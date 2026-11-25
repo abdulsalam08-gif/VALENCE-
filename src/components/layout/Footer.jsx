@@ -1,97 +1,36 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { Mail, Phone, Clock, ShieldCheck, ExternalLink, MapPin } from 'lucide-react';
+import { Mail, Phone, Clock, ExternalLink, MapPin } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo';
-import { useAuth, useCart, usePublicData, useUi } from '../../context/PlatformContext';
+import { usePublicData } from '../../context/PlatformContext';
 
 export default function Footer() {
-  const { settings, universityCounts } = usePublicData();
-  const { openWhatsAppModal } = useUi();
-  const activeSocials = Object.entries(settings.socialLinks || {}).filter(
-    ([, url]) => typeof url === 'string' && url.trim().length > 0
-  );
+  const { settings } = usePublicData();
 
   return (
     <footer className="border-t border-white/[0.07] bg-[#080B0E] pb-24 lg:pb-10">
       <div className="v-container pt-16 pb-12">
         <div className="grid grid-cols-1 gap-10 md:grid-cols-2 lg:grid-cols-12">
-          <div className="lg:col-span-4 space-y-4">
+          {/* Brand Intro Block */}
+          <div className="lg:col-span-5 space-y-4">
             <BrandLogo size="lg" showSubtext />
             <p className="text-sm leading-relaxed text-[#9AA4B2] max-w-sm">
-              Nigeria’s complete accounting education, professional networking, inter-school competition, marketplace and career ecosystem connecting ATSWA &amp; ICAN candidates,{' '}
-              <span className="text-[#F4F6F9] font-medium">{universityCounts.total}+ Nigerian universities, polytechnics &amp; colleges</span>, verified partners and chartered accountants.
+              Nigeria’s complete accounting education, professional networking, inter-school competition, marketplace and career ecosystem connecting ATSWA &amp; ICAN candidates, 5+ Nigerian universities, polytechnics &amp; colleges, verified partners and chartered accountants.
             </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-2 rounded-xl bg-[#11161C] border border-white/[0.08] px-3.5 py-2 text-xs text-[#C2C9D4]">
-                <ShieldCheck className="h-4 w-4 text-[#16C784] shrink-0" />
-                <span>
-                  Online Checkout Secured Exclusively by <strong className="text-white">Paystack</strong>
-                </span>
-              </div>
-
-            </div>
-            {activeSocials.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-                {activeSocials.map(([platform, url]) => (
-                  <a
-                    key={platform}
-                    href={url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="rounded-lg bg-[#11161C] border border-white/[0.08] px-2.5 py-1 capitalize text-[#C2C9D4] hover:text-[#16C784] hover:border-[#16C784]/40 transition-colors"
-                  >
-                    {platform}
-                  </a>
-                ))}
-              </div>
-            )}
           </div>
 
-          <div className="lg:col-span-2 space-y-3">
+          {/* Contact & Official Links */}
+          <div className="lg:col-span-7 space-y-3">
             <h4 className="text-xs font-semibold uppercase tracking-widest text-[#F4F6F9]">
-              Platform
-            </h4>
-            <ul className="space-y-2 text-xs text-[#9AA4B2]">
-              <li><Link to="/" className="hover:text-[#16C784] transition-colors">Home</Link></li>
-              <li><Link to="/about" className="hover:text-[#16C784] transition-colors">About Us</Link></li>
-              <li><Link to="/programmes" className="hover:text-[#16C784] transition-colors">Programmes & Diets</Link></li>
-              <li><Link to="/services" className="hover:text-[#16C784] transition-colors">Services</Link></li>
-              <li><Link to="/study-materials" className="hover:text-[#16C784] transition-colors">Study Materials</Link></li>
-              <li><Link to="/store" className="hover:text-[#16C784] transition-colors">Store (Marketplace)</Link></li>
-              <li><Link to="/contact" className="hover:text-[#16C784] transition-colors">Contact</Link></li>
-            </ul>
-          </div>
-
-          <div className="lg:col-span-3 space-y-3">
-            <h4 className="text-xs font-semibold uppercase tracking-widest text-[#F4F6F9]">
-              Ecosystem & Portals
-            </h4>
-            <ul className="space-y-2 text-xs text-[#9AA4B2]">
-              <li><Link to="/portal/student" className="hover:text-[#16C784] transition-colors">Student Portal (VALENCE LEARN)</Link></li>
-              <li><Link to="/competitions" className="hover:text-[#16C784] transition-colors">National Challenge (₦500,000 Podium Pool)</Link></li>
-              <li><Link to="/portal/tutor" className="hover:text-[#16C784] transition-colors">Apply as a Tutor</Link></li>
-              <li><Link to="/opportunities" className="hover:text-[#16C784] transition-colors">Scholarships & Opportunities</Link></li>
-              <li><Link to="/tuition-centres" className="hover:text-[#16C784] transition-colors">Physical Centres, Authors &amp; Vendors</Link></li>
-              <li><Link to="/advertise" className="hover:text-[#16C784] transition-colors">Advertise (Centres, Authors &amp; Vendors)</Link></li>
-              <li><Link to="/portal/admin" className="hover:text-[#16C784] transition-colors">Admin Portal Login</Link></li>
-            </ul>
-          </div>
-
-          <div className="lg:col-span-3 space-y-3">
-            <h4 className="text-xs font-semibold uppercase tracking-widest text-[#F4F6F9]">
-              Contact & Official Links
+              Contact &amp; Official Links
             </h4>
             <ul className="space-y-2.5 text-xs text-[#9AA4B2]">
               <li className="flex items-start gap-2">
                 <Phone className="h-3.5 w-3.5 text-[#16C784] mt-0.5 shrink-0" />
-                <button
-                  type="button"
-                  onClick={() => openWhatsAppModal({ category: 'General Support Enquiry' })}
-                  className="text-left hover:text-[#16C784] transition-colors"
-                >
-                  WhatsApp: {settings.whatsappNumber}
-                  <span className="block text-[10.5px] text-[#667085]">Enquiries & ICAN official fee assistance</span>
-                </button>
+                <span>
+                  Support: {(settings.supportNumbers || [])[0] || '—'}
+                  <span className="block text-[10.5px] text-[#667085]">Official support line · enquiries &amp; assistance</span>
+                </span>
               </li>
               <li className="flex items-center gap-2">
                 <Mail className="h-3.5 w-3.5 text-[#16C784] shrink-0" />
@@ -151,6 +90,7 @@ export default function Footer() {
           </div>
         </div>
 
+        {/* Policy Links & Copyright */}
         <div className="mt-12 pt-6 border-t border-white/[0.06] space-y-4 text-[11px] text-[#667085]">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[#9AA4B2]">
@@ -167,20 +107,8 @@ export default function Footer() {
                 Advertising &amp; Anti-Piracy Policy
               </Link>
             </div>
-            <span className="text-[#667085]">
-              Installable Web App (Android, iOS &amp; Desktop)
-            </span>
           </div>
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-            <p>
-              © {new Date().getFullYear()} <span className="text-[#9AA4B2] font-semibold">VALENCE</span>, operated by{' '}
-              <span className="text-[#9AA4B2] font-semibold">AAG PROFESSIONAL SERVICES</span> ·{' '}
-              <span className="italic text-[#16C784]/80">{settings.tagline}</span> All rights reserved.
-            </p>
-            <p className="text-center sm:text-right">
-              Exam schedules &amp; result dates updated by Central Examination Authority. Paid ads are always labelled Sponsored.
-            </p>
-          </div>
+          <p className="text-[#667085]">© 2026 VALENCE. All rights reserved.</p>
         </div>
       </div>
     </footer>

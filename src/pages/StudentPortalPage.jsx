@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../context/PlatformContext';
 import { useToast } from '../context/ToastContext';
 import NotificationsPanel from '../components/ui/NotificationsPanel';
 import {
@@ -15,7 +15,6 @@ import {
   Bell,
   LogOut,
   User as UserIcon,
-  Compass,
   Check,
   FileText,
   UploadCloud,
@@ -24,8 +23,15 @@ import {
   X,
   Trash2,
   ShieldCheck,
-  CalendarDays,
   Plus,
+  Star,
+  Play,
+  ChevronRight,
+  Clock,
+  Target,
+  Award,
+  Sparkles,
+  Layers,
 } from 'lucide-react';
 import { uploadAtswaDocument, fetchAtswaDocuments, unlockLevel } from '../lib/auth';
 import { formatNaira, calculateAtswaTuition, calculateIcanTuition } from '../lib/pricing';
@@ -54,10 +60,29 @@ export default function StudentPortalPage() {
   const [unlockLevelId, setUnlockLevelId] = useState('');
   const [unlocking, setUnlocking] = useState(false);
 
+  // Coursera-style learner dashboard state
+  const [todayGoals, setTodayGoals] = useState([
+    { id: 'lecture', label: 'Watch a lecture or revision video', done: false },
+    { id: 'pastq', label: 'Complete a past question set', done: false },
+    { id: 'studypack', label: 'Review a study pack or timetable', done: false },
+  ]);
+  const [streakDays, setStreakDays] = useState(() => buildStreakWeek(profile?.study_streak || 0));
+  const [itemsCompleted, setItemsCompleted] = useState(profile?.items_completed || 0);
+  const [minutesLearned, setMinutesLearned] = useState(profile?.minutes_learned || 0);
+  const [enrolments, setEnrolments] = useState([]);
+
   useEffect(() => {
     const section = searchParams.get('section');
     if (section) setActiveTab(section);
   }, [searchParams]);
+
+  // Load tuition enrolments for the "continue learning" dashboard card
+  useEffect(() => {
+    if (activeTab !== 'overview' || !user) return;
+    fetchMyTuitionEnrolments()
+      .then((list) => setEnrolments(Array.isArray(list) ? list : []))
+      .catch(() => {});
+  }, [activeTab, user]);
 
   // Phase 4: Load ATSWA documents on mount and when tab changes
   useEffect(() => {
@@ -70,6 +95,102 @@ export default function StudentPortalPage() {
   }, [activeTab, handleFetchAtswaDocuments, user]);
 
   if (!user) return null;
+
+  // --- Coursera-style learner dashboard derived data ---
+  const displayName = profile?.full_name || user.user_metadata?.full_name || user.email;
+  const careerGoal = profile?.learning_goal || profile?.career_goal || 'Certified Accountant (ICAN ACA)';
+  const firstName = displayName.split(' ')[0];
+
+  const toggleGoal = (id) => {
+    const goal = todayGoals.find((g) => g.id === id);
+    const nextDone = goal ? !goal.done : false;
+    setTodayGoals((prev) => prev.map((g) => (g.id === id ? { ...g, done: nextDone } : g)));
+    setItemsCompleted((c) => Math.max(0, c + (nextDone ? 1 : -1)));
+    setMinutesLearned((m) => Math.max(0, m + (nextDone ? 25 : -25)));
+  };
+
+  // Continue-learning card: first active enrolment, else first ATSWA level
+  const activeEnrolment = enrolments.find((e) => e.status === 'active') || enrolments[0];
+  const continueLevel =
+    (activeEnrolment &&
+      (atswaLevels.find((l) => l.id === activeEnrolment.level_id) ||
+        icanLevels.find((l) => l.slug === activeEnrolment.level_id || l.id === activeEnrolment.level_id))) ||
+    atswaLevels[0];
+  const continueBody = continueLevel
+    ? atswaLevels.some((l) => l.id === continueLevel.id)
+      ? 'ATSWA'
+      : 'ICAN'
+    : 'ATSWA';
+  const continueTitle = continueLevel ? continueLevel.name : 'Your ATSWA programme';
+  const continueMeta = continueLevel
+    ? `${continueLevel.courses.length} papers · ₦3,000 unlock`
+    : 'Start your ATSWA journey';
+
+  // Recently viewed + recommended programme cards (Coursera course-card format)
+  const STATUS_BADGES = {
+    ats1: { label: 'Trending now', variant: 'live' },
+    ats2: { label: 'Bestseller', variant: 'green' },
+    ats3: { label: 'Top recommendation', variant: 'official' },
+    foundation: { label: 'Trending now', variant: 'live' },
+    skills: { label: 'Bestseller', variant: 'green' },
+    professional: { label: 'Top recommendation', variant: 'official' },
+  };
+  const recentCards = [
+    ...atswaLevels.map((l) => ({
+      id: l.id,
+      title: l.name,
+      subtitle: l.summary,
+      body: 'ATSWA',
+      type: `${l.courses.length} papers · 2-day exam`,
+      rating: '4.8',
+      to: '/programmes/atswa',
+      gradient: 'from-[#16C784]/20 to-[#0D1116]',
+      accent: '#16C784',
+      status: STATUS_BADGES[l.id],
+    })),
+    ...icanLevels.map((l) => ({
+      id: l.id,
+      title: l.name,
+      subtitle: l.tagline,
+      body: 'ICAN',
+      type: `${l.courses.length} papers · 3-day diet`,
+      rating: '4.7',
+      to: `/programmes/ican/${l.slug}`,
+      gradient: 'from-[#3B82F6]/20 to-[#0D1116]',
+      accent: '#3B82F6',
+      status: STATUS_BADGES[l.id],
+    })),
+  ];
+
+  // Your path to the career goal: ATS 1 → ATS 2 → ATS 3 → Foundation → Skills → Professional
+  const pathSteps = [
+    ...atswaLevels.map((l) => ({ id: l.id, label: l.code, title: l.name, to: '/programmes/atswa' })),
+    ...icanLevels.map((l) => ({ id: l.id, label: l.code, title: l.name, to: `/programmes/ican/${l.slug}` })),
+  ];
+
+  // Essential papers cards (Coursera "Skills you'll gain" detail cards)
+  const essentialCards = icanLevels.map((l) => ({
+    id: l.id,
+    title: l.name,
+    body: 'ICAN',
+    status: STATUS_BADGES[l.id],
+    level: l.shortName || l.code,
+    papers: l.courses.map((c) => c.title),
+    duration: `${l.courses.length} papers`,
+    rating: '4.7',
+    to: `/programmes/ican/${l.slug}`,
+    gradient: 'from-[#3B82F6]/20 to-[#0D1116]',
+    accent: '#3B82F6',
+  }));
+
+  const financeBodies = [
+    { code: 'ATSWA', name: 'ATSWA', route: '/programmes/atswa', tint: '#16C784' },
+    { code: 'ICAN', name: 'ICAN', route: '/programmes/ican', tint: '#16C784' },
+    { code: 'ACCA', name: 'ACCA', route: '/programmes', tint: '#3B82F6' },
+    { code: 'CIMA', name: 'CIMA', route: '/programmes', tint: '#F59E0B' },
+    { code: 'CITN', name: 'CITN', route: '/programmes', tint: '#8B5CF6' },
+    { code: 'ICSAN', name: 'ICSAN', route: '/programmes', tint: '#EC4899' },
+  ];
 
   const handleSignOutClick = async () => {
     await handleSignOut();
@@ -158,7 +279,6 @@ export default function StudentPortalPage() {
     { key: 'profile', label: 'Profile', icon: UserIcon, path: '/profile' },
   ];
 
-  const displayName = profile?.full_name || user.user_metadata?.full_name || user.email;
   const unread = userNotifications.filter((n) => !n.read_at).length;
 
   return (
@@ -234,95 +354,290 @@ export default function StudentPortalPage() {
           ))}
         </div>
 
-        {/* Overview grid */}
+        {/* Coursera-style learner dashboard */}
         {activeTab === 'overview' && (
-          <div className="mt-6 space-y-6 animate-fade-up">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <MetricCard
-                icon={Trophy}
-                label="Competitions"
-                value="₦500,000"
-                sub="Podium pool"
-                accent="#EA3943"
-                to="/competitions"
-              />
-              <MetricCard
-                icon={BookOpen}
-                label="Study tools"
-                value="15"
-                sub="Free tools"
-                accent="#16C784"
-                to="/learning"
-              />
-              <MetricCard
-                icon={Users}
-                label="Community"
-                value="Active"
-                sub="Forums & groups"
-                accent="#16C784"
-                to="/community"
-              />
-              <MetricCard
-                icon={Flame}
-                label="Streak"
-                value={profile?.study_streak ? `${profile.study_streak} days` : 'Start now'}
-                sub="Keep learning"
-                accent="#16C784"
-                to="/learning"
-              />
+          <div className="mt-6 space-y-8 animate-fade-up">
+            {/* 1. Career goal banner */}
+            <div className="rounded-2xl bg-gradient-to-r from-[#16C784]/[0.10] to-transparent border border-[#16C784]/20 p-5 sm:p-6 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#16C784]/15 text-[#16C784]">
+                  <Target className="h-5 w-5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#16C784]">
+                    Career goal
+                  </p>
+                  <p className="text-sm sm:text-base font-bold text-white truncate">{careerGoal}</p>
+                </div>
+              </div>
+              <Link
+                to="/profile"
+                className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-white/[0.05] border border-white/[0.1] px-3 py-2 text-xs font-semibold text-[#C2C9D4] hover:text-white transition-colors"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[#16C784]" /> Edit goal
+              </Link>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              {/* Quick actions */}
+            {/* 2. Welcome back + continue learning */}
+            <div className="rounded-2xl bg-[#11161C] border border-white/[0.10] p-6 sm:p-7">
+              <div className="flex items-start justify-between gap-4 flex-wrap">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#16C784]">
+                    Continue learning
+                  </p>
+                  <h2 className="text-lg sm:text-xl font-bold text-white">
+                    Welcome back, {firstName}
+                  </h2>
+                  <p className="text-xs text-[#9AA4B2]">
+                    Resume where you left off — your programme progress is saved.
+                  </p>
+                </div>
+                <Link
+                  to={continueLevel ? `/programmes/${continueBody.toLowerCase()}` : '/programmes'}
+                  className="v-btn-primary text-xs shrink-0"
+                >
+                  <Play className="h-3.5 w-3.5" /> Continue
+                </Link>
+              </div>
+
+              {continueLevel ? (
+                <div className="mt-5 rounded-xl bg-white/[0.02] border border-white/[0.06] p-4 space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-display font-bold text-[#06130D]"
+                          style={{ backgroundColor: continueBody === 'ATSWA' ? '#16C784' : '#3B82F6' }}
+                        >
+                          {continueBody}
+                        </span>
+                        <span className="text-[11px] text-[#9AA4B2]">{continueMeta}</span>
+                      </div>
+                      <h3 className="mt-1.5 font-display text-base font-bold text-white truncate">
+                        {continueTitle}
+                      </h3>
+                    </div>
+                    <span className="text-xs font-semibold text-[#16C784]">0% complete</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden">
+                    <div className="h-full w-0 rounded-full bg-[#16C784]" />
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-[#667085]">
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3 w-3" /> Up next: first paper &amp; diet timetable
+                    </span>
+                    <span>0 / {continueLevel.courses.length} papers</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-5 rounded-xl bg-white/[0.02] border border-white/[0.06] p-4 text-sm text-[#9AA4B2]">
+                  Start by unlocking a level (₦3,000) to reveal tuition and begin your learning path.
+                </div>
+              )}
+            </div>
+
+            {/* 3. Today's goals + learning streak */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
               <div className="lg:col-span-2 rounded-2xl bg-[#11161C] border border-white/[0.10] p-6">
-                <h2 className="text-sm font-bold text-white mb-4">Quick actions</h2>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <QuickAction
-                    icon={Compass}
-                    title="Explore competitions"
-                    desc="Join the National Inter-School Challenge"
-                    to="/competitions"
-                  />
-                  <QuickAction
-                    icon={BookOpen}
-                    title="Browse study tools"
-                    desc="15 free study tools available"
-                    to="/learning"
-                  />
-                  <QuickAction
-                    icon={Users}
-                    title="Join community"
-                    desc="Forums, study groups, peer connect"
-                    to="/community"
-                  />
-                  <QuickAction
-                    icon={UserIcon}
-                    title="Edit profile & privacy"
-                    desc="Avatar, gallery, privacy settings"
-                    to="/profile"
-                  />
+                <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center gap-2">
+                    <Target className="h-4 w-4 text-[#16C784]" />
+                    <h2 className="text-sm font-bold text-white">Today&apos;s goals</h2>
+                  </div>
+                  <span className="text-xs font-bold text-[#16C784]">
+                    {todayGoals.filter((g) => g.done).length}/{todayGoals.length}
+                  </span>
+                </div>
+                <div className="space-y-2.5">
+                  {todayGoals.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => toggleGoal(g.id)}
+                      className="w-full flex items-center gap-3 rounded-xl bg-white/[0.02] border border-white/[0.06] p-3.5 text-left hover:border-[#16C784]/30 transition-colors"
+                    >
+                      <span
+                        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition-colors ${
+                          g.done ? 'bg-[#16C784] border-[#16C784]' : 'border-[#667085]'
+                        }`}
+                      >
+                        {g.done && <Check className="h-3 w-3 text-[#06130D]" />}
+                      </span>
+                      <span className={`text-sm ${g.done ? 'text-[#667085] line-through' : 'text-[#F4F6F9]'}`}>
+                        {g.label}
+                      </span>
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              {/* Notifications summary */}
+              {/* Learning streak calendar */}
               <div className="rounded-2xl bg-[#11161C] border border-white/[0.10] p-6">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-sm font-bold text-white">Notifications</h2>
-                  <span className="text-xs font-bold text-[#EA3943]">{unread} unread</span>
+                <div className="flex items-center gap-2 mb-4">
+                  <Flame className="h-4 w-4 text-[#EA3943]" />
+                  <h2 className="text-sm font-bold text-white">Learning streak</h2>
                 </div>
-                {userNotifications.length === 0 ? (
-                  <p className="text-xs text-[#667085] py-6 text-center">No notifications yet.</p>
-                ) : (
-                  <div className="space-y-2.5 max-h-64 overflow-y-auto">
-                    {userNotifications.slice(0, 5).map((n) => (
-                      <div key={n.id} className="rounded-lg bg-white/[0.02] border border-white/[0.05] px-3 py-2">
-                        <p className="text-xs font-semibold text-white truncate">{n.title}</p>
-                        <p className="text-xs text-[#667085] truncate">{n.body}</p>
-                      </div>
-                    ))}
+                <div className="grid grid-cols-7 gap-1.5">
+                  {streakDays.map((d) => (
+                    <div
+                      key={d.label}
+                      className={`rounded-lg py-2 text-center border ${
+                        d.today
+                          ? 'border-[#16C784]/40 bg-[#16C784]/10'
+                          : d.done
+                          ? 'border-[#16C784]/30 bg-[#16C784]/[0.06]'
+                          : 'border-white/[0.06] bg-white/[0.02]'
+                      }`}
+                    >
+                      <p className="text-[10px] font-semibold text-[#667085]">{d.label}</p>
+                      <p className={`mt-1 text-xs font-bold ${d.done ? 'text-[#16C784]' : 'text-[#3A4250]'}`}>
+                        {d.done ? '✓' : d.today ? '·' : ''}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-4 space-y-1.5 border-t border-white/[0.06] pt-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#9AA4B2]">Items completed</span>
+                    <span className="font-semibold text-white">{itemsCompleted}</span>
                   </div>
-                )}
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#9AA4B2]">Minutes learned</span>
+                    <span className="font-semibold text-white">{minutesLearned}</span>
+                  </div>
+                </div>
+                <p className="mt-3 text-[11px] text-[#667085] leading-relaxed">
+                  Learners with a learning plan are 75% more likely to complete their courses.
+                </p>
               </div>
+            </div>
+
+            {/* 4. Resume your exploration — recently viewed */}
+            <section className="space-y-4">
+              <div>
+                <span className="text-xs font-semibold uppercase tracking-widest text-[#16C784]">
+                  RESUME EXPLORATION
+                </span>
+                <h2 className="mt-1 font-display text-xl font-bold text-white">Recently viewed</h2>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {recentCards.slice(0, 4).map((c) => (
+                  <CourseCard key={c.id} {...c} />
+                ))}
+              </div>
+            </section>
+
+            {/* 5. Recommended for you */}
+            <section className="space-y-4">
+              <div>
+                <span className="text-xs font-semibold uppercase tracking-widest text-[#16C784]">
+                  RECOMMENDED FOR YOU
+                </span>
+                <h2 className="mt-1 font-display text-xl font-bold text-white">Popular programmes</h2>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {recentCards.map((c) => (
+                  <CourseCard key={c.id} {...c} />
+                ))}
+              </div>
+            </section>
+
+            {/* 6. Your path to the career goal */}
+            <section className="rounded-2xl bg-[#11161C] border border-white/[0.10] p-6 sm:p-7">
+              <div className="flex items-center gap-2 mb-5">
+                <Layers className="h-4 w-4 text-[#16C784]" />
+                <h2 className="text-sm font-bold text-white">Your path to {careerGoal}</h2>
+              </div>
+              <div className="flex items-center gap-1 overflow-x-auto pb-1">
+                {pathSteps.map((step, idx) => (
+                  <React.Fragment key={step.id}>
+                    <Link
+                      to={step.to}
+                      className="shrink-0 w-40 rounded-xl bg-white/[0.02] border border-white/[0.06] p-3.5 hover:border-[#16C784]/30 transition-colors"
+                    >
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#16C784]">
+                        Step {idx + 1}
+                      </span>
+                      <p className="mt-1 text-xs font-bold text-white truncate">{step.label}</p>
+                      <p className="text-[10.5px] text-[#9AA4B2] truncate">{step.title}</p>
+                    </Link>
+                    {idx < pathSteps.length - 1 && (
+                      <ChevronRight className="h-4 w-4 text-[#3A4250] shrink-0" />
+                    )}
+                  </React.Fragment>
+                ))}
+              </div>
+            </section>
+
+            {/* 7. Essential papers */}
+            <section className="space-y-4">
+              <div>
+                <span className="text-xs font-semibold uppercase tracking-widest text-[#16C784]">
+                  ESSENTIAL PAPERS
+                </span>
+                <h2 className="mt-1 font-display text-xl font-bold text-white">
+                  Papers for your {careerGoal} qualification
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {essentialCards.map((c) => (
+                  <SkillsCard key={c.id} {...c} />
+                ))}
+              </div>
+            </section>
+
+            {/* 8. Learn from leading finance bodies */}
+            <section className="space-y-4">
+              <div>
+                <span className="text-xs font-semibold uppercase tracking-widest text-[#16C784]">
+                  LEADING FINANCE BODIES
+                </span>
+                <h2 className="mt-1 font-display text-xl font-bold text-white">
+                  Learn from Nigeria&apos;s leading professional bodies
+                </h2>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                {financeBodies.map((b) => (
+                  <Link
+                    key={b.code}
+                    to={b.route}
+                    className="group p-4 flex flex-col items-center text-center gap-2 rounded-xl bg-[#11161C] border border-white/[0.08] hover:border-white/[0.2] transition-colors"
+                  >
+                    <span
+                      className="inline-flex h-11 w-11 items-center justify-center rounded-xl font-display text-sm font-bold text-[#06130D]"
+                      style={{ backgroundColor: b.tint }}
+                    >
+                      {b.code.slice(0, 3)}
+                    </span>
+                    <span className="text-sm font-bold text-white group-hover:text-[#16C784] transition-colors">
+                      {b.code}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            </section>
+
+            {/* 9. Notifications summary */}
+            <div className="rounded-2xl bg-[#11161C] border border-white/[0.10] p-6">
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2">
+                  <Bell className="h-4 w-4 text-[#16C784]" />
+                  <h2 className="text-sm font-bold text-white">Notifications</h2>
+                </div>
+                <span className="text-xs font-bold text-[#EA3943]">{unread} unread</span>
+              </div>
+              {userNotifications.length === 0 ? (
+                <p className="text-xs text-[#667085] py-6 text-center">No notifications yet.</p>
+              ) : (
+                <div className="space-y-2.5 max-h-64 overflow-y-auto">
+                  {userNotifications.slice(0, 5).map((n) => (
+                    <div key={n.id} className="rounded-lg bg-white/[0.02] border border-white/[0.05] px-3 py-2">
+                      <p className="text-xs font-semibold text-white truncate">{n.title}</p>
+                      <p className="text-xs text-[#667085] truncate">{n.body}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -696,42 +1011,112 @@ function TuitionEnrolmentSection({ atswaLevels, icanLevels, isLevelUnlocked }) {
   );
 }
 
-function MetricCard({ icon: Icon, label, value, sub, accent, to }) {
+/** Build a 7-day (Mo–Su) learning-streak week; the last day is "today". */
+function buildStreakWeek(streak = 0) {
+  const labels = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+  const doneCount = Math.min(Math.max(Math.floor(streak) || 0, 0), 7);
+  return labels.map((label, idx) => ({
+    label,
+    today: idx === labels.length - 1,
+    done: idx >= labels.length - doneCount,
+  }));
+}
+
+/** Coursera-style course card: thumbnail, body, title, type/metric, status badge. */
+function CourseCard({ id, title, subtitle, body, type, rating, to, gradient, accent, status }) {
   return (
     <Link
       to={to}
-      className="group rounded-2xl bg-[#11161C] border border-white/[0.10] p-5 hover:border-white/[0.2] transition-colors"
+      className="group flex flex-col overflow-hidden rounded-xl bg-[#11161C] border border-white/[0.08] hover:border-[#16C784]/30 transition-colors"
     >
-      <div className="flex items-start justify-between">
-        <span
-          className="inline-flex h-9 w-9 items-center justify-center rounded-lg"
-          style={{ backgroundColor: `${accent}15`, color: accent }}
-        >
-          <Icon className="h-4.5 w-4.5" />
-        </span>
-        <ArrowUpRight className="h-4 w-4 text-[#667085] group-hover:text-white transition-colors" />
+      <div className={`relative h-28 bg-gradient-to-br ${gradient} overflow-hidden`}>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-6 right-2 h-20 w-20 rounded-full blur-2xl"
+          style={{ backgroundColor: accent, opacity: 0.25 }}
+        />
+        <div className="relative h-full flex items-end justify-between p-3.5">
+          <span
+            className="inline-flex items-center justify-center rounded-md px-2 py-0.5 text-[10.5px] font-display font-bold text-[#06130D]"
+            style={{ backgroundColor: accent }}
+          >
+            {body}
+          </span>
+          {status && <Badge variant={status.variant}>{status.label}</Badge>}
+        </div>
       </div>
-      <p className="text-sm font-semibold text-[#9AA4B2] mt-3">{label}</p>
-      <p className="text-xl font-bold text-white mt-0.5">{value}</p>
-      <p className="text-xs text-[#667085] mt-0.5">{sub}</p>
+      <div className="flex flex-1 flex-col gap-2 p-4">
+        <h3 className="font-display text-sm font-bold leading-snug text-white group-hover:text-[#16C784] transition-colors">
+          {title}
+        </h3>
+        <p className="text-[11.5px] leading-relaxed text-[#9AA4B2] line-clamp-2">{subtitle}</p>
+        <div className="mt-auto flex items-center justify-between border-t border-white/[0.06] pt-3 text-[11px]">
+          <span className="inline-flex items-center gap-1 font-medium text-[#C2C9D4]">
+            <Star className="h-3.5 w-3.5 fill-[#F5A623] text-[#F5A623]" /> {rating}
+          </span>
+          <span className="text-[#9AA4B2]">{type}</span>
+        </div>
+      </div>
     </Link>
   );
 }
 
-function QuickAction({ icon: Icon, title, desc, to }) {
+/** Coursera-style detail card with a "papers you'll cover" skills list. */
+function SkillsCard({ id, title, body, status, level, papers, duration, rating, to, gradient, accent }) {
   return (
     <Link
       to={to}
-      className="group flex items-center gap-3 rounded-xl bg-white/[0.02] border border-white/[0.06] p-4 hover:border-[#16C784]/30 hover:bg-white/[0.04] transition-colors"
+      className="group flex flex-col overflow-hidden rounded-xl bg-[#11161C] border border-white/[0.08] hover:border-[#16C784]/30 transition-colors"
     >
-      <span className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-[#16C784]/10 text-[#16C784] shrink-0">
-        <Icon className="h-5 w-5" />
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-semibold text-white">{title}</p>
-        <p className="text-xs text-[#667085] truncate">{desc}</p>
+      <div className={`relative h-24 bg-gradient-to-br ${gradient} overflow-hidden`}>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-6 right-2 h-20 w-20 rounded-full blur-2xl"
+          style={{ backgroundColor: accent, opacity: 0.25 }}
+        />
+        <div className="relative h-full flex items-center justify-between p-3.5">
+          <span
+            className="inline-flex items-center justify-center rounded-md px-2 py-0.5 text-[10.5px] font-display font-bold text-[#06130D]"
+            style={{ backgroundColor: accent }}
+          >
+            {body}
+          </span>
+          {status && <Badge variant={status.variant}>{status.label}</Badge>}
+        </div>
       </div>
-      <ArrowUpRight className="h-4 w-4 text-[#667085] group-hover:text-white transition-colors" />
+      <div className="flex flex-1 flex-col gap-3 p-4">
+        <div>
+          <h3 className="font-display text-sm font-bold leading-snug text-white group-hover:text-[#16C784] transition-colors">
+            {title}
+          </h3>
+          <p className="mt-0.5 text-[11px] text-[#9AA4B2]">
+            {level} · {duration}
+          </p>
+        </div>
+        <div>
+          <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[#16C784] mb-1.5">
+            Papers you&apos;ll cover
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {papers.map((paper) => (
+              <span
+                key={paper}
+                className="rounded-md bg-white/[0.04] border border-white/[0.08] px-2 py-0.5 text-[10.5px] text-[#C2C9D4]"
+              >
+                {paper}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="mt-auto flex items-center justify-between border-t border-white/[0.06] pt-3 text-[11px]">
+          <span className="inline-flex items-center gap-1 font-medium text-[#C2C9D4]">
+            <Star className="h-3.5 w-3.5 fill-[#F5A623] text-[#F5A623]" /> {rating}
+          </span>
+          <span className="inline-flex items-center gap-1 font-semibold text-[#16C784]">
+            Explore <ArrowUpRight className="h-3.5 w-3.5" />
+          </span>
+        </div>
+      </div>
     </Link>
   );
 }

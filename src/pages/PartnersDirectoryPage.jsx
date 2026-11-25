@@ -14,10 +14,10 @@ import {
   Loader2,
   Download,
 } from 'lucide-react';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../context/PlatformContext';
 import { useToast } from '../context/ToastContext';
 import Badge from '../components/ui/Badge';
-import { fetchAdvertiserDirectory, fetchAdCampaigns, submitAdEnquiry, recordAdClick, recordAdImpression } from '../lib/advertising';
+import { fetchAdvertiserDirectory, fetchActiveAdCampaignsPublic, submitAdEnquiry, recordAdClick, recordAdImpression } from '../lib/advertising';
 
 const CATEGORY_META = {
   physical_centre: { label: 'Physical Tuition Centre', icon: Building2 },
@@ -53,7 +53,7 @@ export default function PartnersDirectoryPage() {
     try {
       const [dir, activeCampaigns] = await Promise.all([
         fetchAdvertiserDirectory({ limit: 100 }),
-        fetchAdCampaigns('active'),
+        fetchActiveAdCampaignsPublic(),
       ]);
       setPartners(Array.isArray(dir) ? dir : []);
       setCampaigns(Array.isArray(activeCampaigns) ? activeCampaigns : []);

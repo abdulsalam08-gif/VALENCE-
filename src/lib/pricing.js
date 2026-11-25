@@ -308,30 +308,3 @@ export function calculateAdCampaignCost(weeks = 1, weeklyRate = 10000, placement
     totalAmount,
   };
 }
-
-/**
- * Prefilled WhatsApp Enquiry Link Builder
- * Strictly for official ICAN fee/exemption assistance and 24/7 general customer support.
- * ATSWA document & registration guidance, study materials & delivery enquiries, and
- * VALENCE ADVERTISE tuition-centre campaigns are all handled directly inside the VALENCE app.
- * NEVER used as an online payment checkout.
- */
-export function buildWhatsAppEnquiryUrl({
-  whatsappNumber = '+234 915 434 4663',
-  category = 'General Support Enquiry',
-  studentName = '',
-  programme = '',
-  level = '',
-  details = '',
-}) {
-  const digits = String(whatsappNumber).replace(/[^\d]/g, '');
-  const lines = ['Hello VALENCE Support Desk,', '', `Enquiry Category: ${category}`];
-  if (studentName.trim()) lines.push(`Name: ${studentName.trim()}`);
-  if (programme.trim()) lines.push(`Programme: ${programme.trim()}`);
-  if (level.trim()) lines.push(`Examination Level: ${level.trim()}`);
-  if (details.trim()) {
-    lines.push('', `Details: ${details.trim()}`);
-  }
-  lines.push('', 'Sent via VALENCE Official Platform.');
-  return `https://wa.me/${digits}?text=${encodeURIComponent(lines.join('\n'))}`;
-}

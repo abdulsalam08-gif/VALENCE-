@@ -26,24 +26,27 @@
   <body class="bg-[#0B0E11] text-[#F4F6F9] antialiased selection:bg-[#16C784]/25 selection:text-[#16C784]">
     <div id="root"></div>
     <script>
+      // Global error logging only. We deliberately do NOT overwrite #root.innerHTML.
+      // React owns the #root container; wiping it with innerHTML destroys React's
+      // managed DOM, which then makes React's next commit throw
+      // "Failed to execute 'removeChild' on 'Node': The node to be removed is not
+      // a child of this node" (a crash cascade that re-fires this handler).
+      // React's ErrorBoundary already renders a proper error UI for render-time
+      // errors; non-render errors (network/auth failures etc.) are logged here
+      // so they remain visible without nuking the app.
       (function () {
-        function showError(msg, stack) {
-          var d = document.getElementById('root');
-          if (!d) return;
-          d.innerHTML =
-            '<div style="min-height:100vh;background:#0B0F14;color:#E4E9F0;font-family:Inter,system-ui,sans-serif;padding:40px;display:flex;flex-direction:column;align-items:center;justify-content:center">' +
-            '<div style="max-width:700px;width:100%;background:#11161C;border:1px solid rgba(255,255,255,0.1);border-radius:16px;padding:32px">' +
-            '<h1 style="color:#EA3943;font-size:20px;marginBottom:16px">VALENCE runtime error</h1>' +
-            '<pre style="background:#0B0F14;border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:16px;font-size:13px;color:#FF6B73;overflow-x:auto;white-space:pre-wrap;word-break:break-word">' +
-            msg + (stack ? '\\n\\n' + stack : '') +
-            '</pre></div></div>';
+        function logError(label, msg, stack) {
+          try {
+            console.error('[' + label + ']', msg, stack || '');
+          } catch (_) { /* ignore logging failures */ }
         }
         window.addEventListener('error', function (e) {
-          showError(e.message || 'Error', e.error && e.error.stack);
+          logError('error', e.message || 'Error', e.error && e.error.stack);
         });
         window.addEventListener('unhandledrejection', function (e) {
           var r = e.reason;
-          showError(
+          logError(
+            'unhandledrejection',
             (r && r.message) ? r.message : String(r),
             r && r.stack
           );

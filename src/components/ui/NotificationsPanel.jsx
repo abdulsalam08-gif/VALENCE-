@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useAuth, useCart, usePublicData, useUi } from '../../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../../context/PlatformContext';
 import { useToast } from '../../context/ToastContext';
 import { fetchNotifications, markNotificationRead, markAllNotificationsRead } from '../../lib/auth';
 import { Bell, Check, Loader2, Link2, Clock } from 'lucide-react';

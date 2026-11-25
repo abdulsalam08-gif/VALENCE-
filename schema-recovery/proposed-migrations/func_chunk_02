@@ -1,0 +1,546 @@
+
+CREATE OR REPLACE FUNCTION public.verify_level_unlock_payment(p_transaction_id uuid, p_reference text, p_amount integer)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_secret text;
+  v_txn record;
+  v_job bigint;
+  v_status int;
+  v_content text;
+  v_body jsonb;
+  v_unlock uuid;
+  v_receipt_no text;
+  v_i int;
+  v_level_id uuid;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  SELECT * INTO v_txn FROM public.payment_transactions WHERE id = p_transaction_id AND profile_id = v_profile_id;
+  IF v_txn IS NULL THEN
+    RETURN jsonb_build_object('error', 'Transaction not found.');
+  END IF;
+  IF v_txn.status = 'successful' THEN
+    SELECT id INTO v_unlock FROM public.student_fee_unlocks
+    WHERE profile_id = v_profile_id AND examination_level_id = (v_txn.payload->>'level_id')::uuid
+    LIMIT 1;
+    RETURN jsonb_build_object('status', 'unlocked', 'transaction_id', v_txn.id, 'unlock_id', v_unlock, 'message', 'This level is already unlocked and verified.');
+  END IF;
+
+  -- Retry path: status 'verifying' means a previous call scheduled a job
+  IF v_txn.status = 'verifying' AND v_txn.paystack_verify_job IS NOT NULL THEN
+    FOR v_i IN 1..8 LOOP
+      SELECT status_code, content INTO v_status, v_content FROM net._http_response WHERE id = v_txn.paystack_verify_job;
+      IF FOUND THEN
+        EXIT;
+      END IF;
+      PERFORM pg_sleep(1);
+    END LOOP;
+    IF v_status IS NULL THEN
+      RETURN jsonb_build_object('status', 'verifying', 'transaction_id', v_txn.id, 'message', 'Paystack verification is still in progress — retrying...');
+    END IF;
+    IF v_status <> 200 THEN
+      v_body := coalesce(v_content::jsonb, '{}'::jsonb);
+      UPDATE public.payment_transactions SET status = 'failed', updated_at = now() WHERE id = v_txn.id;
+      RETURN jsonb_build_object('error', 'Paystack verification failed: ' || coalesce(v_body->'message', 'HTTP ' || v_status::text));
+    END IF;
+    v_body := coalesce(v_content::jsonb, '{}'::jsonb);
+    IF (v_body->>'status') NOT IN ('success', 'successful') THEN
+      UPDATE public.payment_transactions SET status = 'failed', verified_at = now(), updated_at = now() WHERE id = v_txn.id;
+      RETURN jsonb_build_object('error', 'The Paystack transaction was not successful: ' || coalesce(v_body->>'status', 'unknown'));
+    END IF;
+    -- Finalize: mark paid + create the level unlock + receipt
+    UPDATE public.payment_transactions
+    SET status = 'successful', paystack_reference = coalesce(v_body->>'reference', v_txn.reference), verified_at = now(), updated_at = now(), paystack_verify_job = NULL
+    WHERE id = v_txn.id
+    RETURNING id, payload, amount_ngn INTO v_txn;
+    v_level_id := (v_txn.payload->>'level_id')::uuid;
+    INSERT INTO public.student_fee_unlocks (profile_id, examination_level_id, amount_paid_ngn, paystack_reference, payment_status, payment_verified_at)
+    VALUES (v_profile_id, v_level_id, v_txn.amount_ngn, coalesce(v_body->>'reference', v_txn.paystack_reference), 'successful', now())
+    ON CONFLICT (profile_id, examination_level_id) DO NOTHING
+    RETURNING id INTO v_unlock;
+    v_receipt_no := 'VLR-' || to_char(now(), 'YYYYMMDD') || '-' || upper(substr(md5(gen_random_uuid()::text), 1, 6));
+    INSERT INTO public.payment_receipts (profile_id, transaction_id, receipt_number, amount_ngn)
+    VALUES (v_profile_id, v_txn.id, v_receipt_no, v_txn.amount_ngn);
+    RETURN jsonb_build_object(
+      'status', 'unlocked',
+      'transaction_id', v_txn.id,
+      'unlock_id', v_unlock,
+      'receipt_number', v_receipt_no,
+      'amount_ngn', v_txn.amount_ngn,
+      'level_id', v_level_id
+    );
+  END IF;
+
+  -- Fresh path: schedule the Paystack verification
+  SELECT s.value INTO v_secret FROM public.app_secrets s WHERE s.name = 'paystack_secret_key';
+  IF v_secret IS NULL OR length(v_secret) < 10 THEN
+    RETURN jsonb_build_object('error', 'Paystack is not configured server-side.');
+  END IF;
+
+  v_job := net.http_post(
+    'https://api.paystack.co/transaction/verify/' || p_reference,
+    '{}'::jsonb,
+    '{}'::jsonb,
+    jsonb_build_object('Authorization', 'Bearer ' || v_secret, 'Content-Type', 'application/json'),
+    30000
+  );
+  UPDATE public.payment_transactions SET status = 'verifying', paystack_verify_job = v_job, updated_at = now() WHERE id = p_transaction_id;
+  RETURN jsonb_build_object('status', 'verifying', 'transaction_id', p_transaction_id, 'message', 'Paystack verification is in progress — retrying to confirm...');
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.verify_store_payment(p_order_id uuid, p_reference text, p_amount integer)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_order record;
+  v_payment_id uuid;
+  v_receipt_number text;
+  v_now timestamptz := now();
+  v_rand text;
+  v_secret text;
+  v_job bigint;
+  v_status int;
+  v_content text;
+  v_timed_out boolean;
+  v_err text;
+  v_body jsonb;
+  v_data jsonb;
+  v_i int;
+  v_existing_receipt text;
+  v_existing_payment uuid;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF p_order_id IS NULL OR p_reference IS NULL THEN
+    RETURN jsonb_build_object('error', 'Missing order id or payment reference.');
+  END IF;
+
+  SELECT * INTO v_order FROM public.orders WHERE id = p_order_id;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('error', 'Order not found.');
+  END IF;
+  IF v_order.profile_id IS DISTINCT FROM v_profile_id THEN
+    RETURN jsonb_build_object('error', 'This order does not belong to your account.');
+  END IF;
+
+  IF v_order.status = 'paid' AND v_order.paystack_reference = p_reference THEN
+    SELECT r.receipt_number INTO v_existing_receipt FROM public.receipts r WHERE r.order_id = v_order.id LIMIT 1;
+    SELECT p.id INTO v_existing_payment FROM public.payments p WHERE p.paystack_reference = p_reference AND p.profile_id = v_profile_id ORDER BY p.created_at DESC LIMIT 1;
+    RETURN jsonb_build_object(
+      'payment_id', v_existing_payment,
+      'receipt_number', coalesce(v_existing_receipt, ''),
+      'receipt_url', NULL,
+      'amount_ngn', v_order.total_ngn,
+      'order_id', v_order.id,
+      'status', 'paid',
+      'paystack_reference', p_reference,
+      'server_verified', true
+    );
+  END IF;
+  IF v_order.status = 'paid' THEN
+    RETURN jsonb_build_object('error', 'This order is already paid.');
+  END IF;
+  IF p_amount IS DISTINCT FROM v_order.total_ngn THEN
+    RETURN jsonb_build_object('error', 'The reported payment amount does not match the order total.');
+  END IF;
+
+  SELECT s.value INTO v_secret FROM public.app_secrets s WHERE s.name = 'paystack_secret_key';
+  IF v_secret IS NULL OR length(v_secret) < 10 THEN
+    -- Client callback fallback (no server-side secret configured)
+    v_rand := upper(substring(md5(random()::text || clock_timestamp()::text) from 1 for 8));
+    v_receipt_number := 'RCP-' || to_char(now(), 'YYYYMMDD') || '-' || v_rand;
+    INSERT INTO public.payments (profile_id, amount_ngn, currency, reference, paystack_reference, payment_type, status, verified_at)
+    VALUES (v_profile_id, v_order.total_ngn, 'NGN', v_order.paystack_reference, p_reference, 'store_order', 'successful', v_now)
+    RETURNING id INTO v_payment_id;
+    INSERT INTO public.receipts (profile_id, order_id, receipt_number, amount_ngn)
+    VALUES (v_profile_id, v_order.id, v_receipt_number, v_order.total_ngn);
+    UPDATE public.orders SET status = 'paid', paystack_reference = p_reference, paid_at = v_now, updated_at = v_now WHERE id = v_order.id;
+    RETURN jsonb_build_object(
+      'payment_id', v_payment_id,
+      'receipt_number', v_receipt_number,
+      'receipt_url', NULL,
+      'amount_ngn', v_order.total_ngn,
+      'order_id', v_order.id,
+      'status', 'paid',
+      'paystack_reference', p_reference,
+      'server_verified', false
+    );
+  END IF;
+
+  -- Server-side verification via pg_net
+  v_job := net.http_post(
+    'https://api.paystack.co/transaction/verify/' || p_reference,
+    '{}'::jsonb,
+    '{}'::jsonb,
+    jsonb_build_object('Authorization', 'Bearer ' || v_secret, 'Content-Type', 'application/json'),
+    30000
+  );
+  UPDATE public.payment_transactions SET status = 'verifying', paystack_verify_job = v_job, updated_at = now() WHERE reference = v_order.paystack_reference;
+  RETURN jsonb_build_object('status', 'verifying', 'order_id', v_order.id, 'message', 'Paystack verification in progress. Retrying...');
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.handle_paystack_webhook(p_body text, p_signature text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions'
+AS $function$
+DECLARE
+  v_secret text;
+  v_expected text;
+  v_event_id text;
+  v_event_type text;
+  v_payload jsonb;
+  v_row uuid;
+  v_ref text;
+BEGIN
+  SELECT s.value INTO v_secret FROM public.app_secrets s WHERE s.name = 'paystack_secret_key';
+  IF v_secret IS NULL OR length(v_secret) < 10 THEN
+    RETURN jsonb_build_object('error', 'Paystack is not configured server-side.');
+  END IF;
+  v_expected := encode(extensions.hmac(p_body, v_secret, 'sha512'), 'hex');
+  IF p_signature IS NULL OR lower(p_signature) <> v_expected THEN
+    RETURN jsonb_build_object('error', 'Invalid webhook signature.');
+  END IF;
+  v_payload := p_body::jsonb;
+  v_event_id := v_payload->>'event_id';
+  v_event_type := v_payload->>'event';
+  SELECT id INTO v_row FROM public.paystack_webhook_events WHERE event_id = v_event_id;
+  IF v_row IS NOT NULL THEN
+    RETURN jsonb_build_object('status', 'duplicate', 'event_id', v_event_id, 'message', 'Webhook event already processed.');
+  END IF;
+  INSERT INTO public.paystack_webhook_events (event_id, event_type, payload, signature, processed) VALUES (v_event_id, v_event_type, v_payload, p_signature, false) RETURNING id INTO v_row;
+  v_ref := coalesce(v_payload->'data'->>'reference', v_payload->>'reference');
+  IF v_event_type = 'charge.success' THEN
+    UPDATE public.payment_transactions
+    SET status = 'successful', paystack_reference = coalesce(v_payload->'data'->>'reference', v_ref), verified_at = now(), updated_at = now(), payload = jsonb_set(payload, '{webhook}', v_payload)
+    WHERE reference = v_ref;
+    UPDATE public.paystack_webhook_events SET processed = true, updated_at = now() WHERE id = v_row;
+    RETURN jsonb_build_object('status', 'processed', 'event_id', v_event_id, 'event_type', v_event_type, 'message', 'Charge success applied to the payment transaction.');
+  END IF;
+  IF v_event_type = 'charge.failed' THEN
+    UPDATE public.payment_transactions
+    SET status = 'failed', updated_at = now(), payload = jsonb_set(payload, '{webhook}', v_payload)
+    WHERE reference = v_ref;
+    UPDATE public.paystack_webhook_events SET processed = true, updated_at = now() WHERE id = v_row;
+    RETURN jsonb_build_object('status', 'processed', 'event_id', v_event_id, 'event_type', v_event_type, 'message', 'Charge failure applied to the payment transaction.');
+  END IF;
+  UPDATE public.paystack_webhook_events SET processed = true, updated_at = now() WHERE id = v_row;
+  RETURN jsonb_build_object('status', 'processed', 'event_id', v_event_id, 'event_type', v_event_type, 'message', 'Webhook recorded.');
+END;
+$function$;
+
+-- ============================================================================
+-- SECTION 8: TUITION / LEVEL UNLOCK FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.enroll_tuition(p_level_id uuid, p_course_ids text[])
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_enrolment uuid;
+  v_course_ids text[];
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF NOT public.has_unlocked_level(p_level_id::text, auth.uid()) THEN
+    RETURN jsonb_build_object('error', 'Unlock this level first (₦3,000 tuition registration fee) before enrolling for tuition.');
+  END IF;
+  v_course_ids := coalesce(p_course_ids, '{}'::text[]);
+  INSERT INTO public.tuition_enrolments (profile_id, examination_level_id, course_ids)
+  VALUES (v_profile_id, p_level_id, v_course_ids)
+  RETURNING id INTO v_enrolment;
+  RETURN jsonb_build_object('status', 'enrolled', 'enrolment_id', v_enrolment, 'level_id', p_level_id, 'course_ids', v_course_ids);
+END;
+$function$;
+
+-- ============================================================================
+-- SECTION 9: TUTOR FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.create_tutor_application(p_qualifications text[], p_expertise text[], p_available_hours text, p_preferred_mentee_categories text[])
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_tutor_id uuid;
+  v_assessment_id uuid;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.tutor_profiles tp WHERE tp.profile_id = v_profile_id) THEN
+    RETURN jsonb_build_object('error', 'A tutor application already exists for this account. Visit your Tutor Workspace to view it.');
+  END IF;
+  INSERT INTO public.tutor_profiles (profile_id, qualifications, expertise, available_hours, preferred_mentee_categories, verification_status)
+  VALUES (v_profile_id, p_qualifications, p_expertise, p_available_hours, p_preferred_mentee_categories, 'pending')
+  RETURNING id INTO v_tutor_id;
+  INSERT INTO public.tutor_assessments (tutor_profile_id, assessment_date, duration_minutes, pass_score, status)
+  VALUES (v_tutor_id, now(), 45, 14, 'pending')
+  RETURNING id INTO v_assessment_id;
+  INSERT INTO public.audit_logs (actor_profile_id, actor_user_id, action, entity_type, entity_id, details)
+  VALUES (v_profile_id, auth.uid(), 'tutor_application_submitted', 'tutor_profiles', v_tutor_id, jsonb_build_object('assessment_id', v_assessment_id));
+  RETURN jsonb_build_object(
+    'tutor_profile_id', v_tutor_id,
+    'verification_status', 'pending',
+    'assessment_id', v_assessment_id,
+    'assessment_duration_minutes', 45,
+    'assessment_question_count', (SELECT count(*) FROM public.assessment_questions),
+    'assessment_pass_score', 14,
+    'certificate_requirements', jsonb_build_object('ATSWA', jsonb_build_array('AAT'), 'ICAN', jsonb_build_array('AAT', 'ACA'))
+  );
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.add_tutor_certificate(p_tutor_profile_id uuid, p_certificate_type text, p_certificate_name text, p_issuing_body text, p_certificate_number text, p_document_url text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_cert_id uuid;
+BEGIN
+  SELECT tp.profile_id INTO v_profile_id FROM public.tutor_profiles tp WHERE tp.id = p_tutor_profile_id;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Tutor application not found.');
+  END IF;
+  IF v_profile_id IS DISTINCT FROM (SELECT id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1) THEN
+    RETURN jsonb_build_object('error', 'This tutor application does not belong to your account.');
+  END IF;
+  IF p_certificate_type NOT IN ('AAT', 'ACA') THEN
+    RETURN jsonb_build_object('error', 'Certificate type must be AAT or ACA.');
+  END IF;
+  IF p_document_url IS NULL OR length(p_document_url) < 5 THEN
+    RETURN jsonb_build_object('error', 'The certificate document must be uploaded before it can be recorded.');
+  END IF;
+  IF p_certificate_name IS NULL OR length(p_certificate_name) < 2 THEN
+    RETURN jsonb_build_object('error', 'Please provide a certificate name.');
+  END IF;
+  INSERT INTO public.tutor_certificates (tutor_profile_id, certificate_type, certificate_name, issuing_body, certificate_number, document_url, verification_status)
+  VALUES (p_tutor_profile_id, p_certificate_type, p_certificate_name, p_issuing_body, p_certificate_number, p_document_url, 'pending')
+  RETURNING id INTO v_cert_id;
+  RETURN jsonb_build_object('certificate_id', v_cert_id, 'certificate_type', p_certificate_type, 'verification_status', 'pending');
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.start_tutor_assessment(p_tutor_profile_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_assessment record;
+  v_attempt_id uuid;
+BEGIN
+  SELECT tp.profile_id INTO v_profile_id FROM public.tutor_profiles tp WHERE tp.id = p_tutor_profile_id;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Tutor application not found.');
+  END IF;
+  IF v_profile_id IS DISTINCT FROM (SELECT id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1) THEN
+    RETURN jsonb_build_object('error', 'This tutor application does not belong to your account.');
+  END IF;
+  SELECT * INTO v_assessment FROM public.tutor_assessments ta WHERE ta.tutor_profile_id = p_tutor_profile_id ORDER BY ta.created_at DESC LIMIT 1;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('error', 'No qualification assessment is configured for this tutor profile.');
+  END IF;
+  IF v_assessment.status = 'passed' THEN
+    RETURN jsonb_build_object('error', 'You have already passed the qualification assessment.');
+  END IF;
+  IF NOT (v_assessment.status IN ('ready', 'pending', 'failed')) THEN
+    RETURN jsonb_build_object('error', 'The qualification assessment is not currently open.');
+  END IF;
+  INSERT INTO public.assessment_attempts (tutor_profile_id, tutor_assessment_id, started_at)
+  VALUES (p_tutor_profile_id, v_assessment.id, now())
+  RETURNING id INTO v_attempt_id;
+  RETURN jsonb_build_object(
+    'attempt_id', v_attempt_id,
+    'assessment_id', v_assessment.id,
+    'duration_minutes', v_assessment.duration_minutes,
+    'pass_score', v_assessment.pass_score,
+    'question_count', (SELECT count(*) FROM public.assessment_questions),
+    'started_at', to_jsonb(now())
+  );
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.disburse_reward(p_reward_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  UPDATE public.competition_rewards
+  SET status = 'disbursed', disbursed_at = now(), audited_by = (SELECT id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1)
+  WHERE id = p_reward_id;
+  INSERT INTO public.competition_audit_logs (competition_id, actor_profile_id, action, details)
+  SELECT r.competition_id, (SELECT id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1), 'reward_disbursed',
+         jsonb_build_object('reward_id', r.id)
+  FROM public.competition_rewards r WHERE r.id = p_reward_id;
+  RETURN jsonb_build_object('status', 'ok', 'reward_id', p_reward_id, 'message', 'Reward disbursed');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+-- ============================================================================
+-- SECTION 10: AI TUTOR FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.chat_ai_tutor(p_message text, p_conversation_id uuid DEFAULT NULL::uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_secret text;
+  v_quota int;
+  v_used int;
+  v_conv_id uuid;
+  v_msg_id uuid;
+  v_job bigint;
+  v_status int;
+  v_content text;
+  v_timed_out boolean;
+  v_err text;
+  v_body jsonb;
+  v_completion jsonb;
+  v_i int;
+  v_history jsonb;
+  v_retry_msg uuid;
+  v_pending_job bigint;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF p_message IS NULL OR length(trim(p_message)) < 2 THEN
+    RETURN jsonb_build_object('error', 'Please send a message to the AI tutor.');
+  END IF;
+  IF length(p_message) > 4000 THEN
+    RETURN jsonb_build_object('error', 'Messages must be 4,000 characters or fewer.');
+  END IF;
+
+  SELECT coalesce((SELECT value::int FROM public.app_secrets WHERE name = 'ai_tutor_daily_quota'), 30) INTO v_quota;
+  SELECT count(*) INTO v_used FROM public.ai_tutor_messages m
+  WHERE m.profile_id = v_profile_id AND m.role = 'user'
+    AND m.created_at >= date_trunc('day', now()) AT TIME ZONE 'UTC';
+  IF v_used >= v_quota THEN
+    RETURN jsonb_build_object('error', 'Daily AI tutor message quota reached. You can send ' || v_quota || ' messages per day — try again tomorrow or contact support.', 'quota_used', v_used, 'quota_limit', v_quota);
+  END IF;
+
+  IF p_conversation_id IS NULL THEN
+    INSERT INTO public.ai_tutor_conversations (profile_id, title)
+    VALUES (v_profile_id, left(trim(p_message), 48))
+    RETURNING id INTO v_conv_id;
+  ELSE
+    SELECT id INTO v_conv_id FROM public.ai_tutor_conversations WHERE id = p_conversation_id AND profile_id = v_profile_id;
+    IF v_conv_id IS NULL THEN
+      RETURN jsonb_build_object('error', 'Conversation not found.');
+    END IF;
+  END IF;
+
+  -- Retry path: an unanswered user message means a previous call scheduled a job
+  SELECT m.id, c.openai_job INTO v_retry_msg, v_pending_job FROM public.ai_tutor_messages m
+  JOIN public.ai_tutor_conversations c ON c.id = m.conversation_id
+  WHERE m.conversation_id = v_conv_id AND m.role = 'user'
+    AND NOT EXISTS (SELECT 1 FROM public.ai_tutor_messages a WHERE a.conversation_id = m.conversation_id AND a.role = 'assistant' AND a.created_at > m.created_at)
+    AND m.created_at > now() - interval '10 minutes'
+  ORDER BY m.created_at DESC LIMIT 1;
+
+  IF v_retry_msg IS NOT NULL THEN
+    v_msg_id := v_retry_msg;
+    IF v_pending_job IS NULL THEN
+      RETURN jsonb_build_object('error', 'The previous AI tutor request could not be completed. Your message was not consumed — please retry.');
+    END IF;
+    FOR v_i IN 1..8 LOOP
+      SELECT status_code, content, timed_out, error_msg INTO v_status, v_content, v_timed_out, v_err FROM net._http_response WHERE id = v_pending_job;
+      IF FOUND THEN
+        EXIT;
+      END IF;
+      PERFORM pg_sleep(1);
+    END LOOP;
+    IF v_status IS NULL THEN
+      RETURN jsonb_build_object('status', 'processing', 'conversation_id', v_conv_id, 'message_id', v_msg_id, 'message', 'The AI tutor is still thinking — retrying...');
+    END IF;
+    IF v_status <> 200 THEN
+      DELETE FROM public.ai_tutor_messages WHERE id = v_msg_id AND role = 'user';
+      UPDATE public.ai_tutor_conversations SET openai_job = NULL WHERE id = v_conv_id;
+      v_body := coalesce(v_content::jsonb, '{}'::jsonb);
+      IF v_status = 429 AND (v_body->'error'->>'code') = 'credit_balance_exhausted' THEN
+        RETURN jsonb_build_object('error', 'The AI Accounting Tutor is temporarily unavailable: your OpenAI account has no credits. Add credits at platform.openai.com to resume.');
+      END IF;
+      RETURN jsonb_build_object('error', 'AI tutor request failed: ' || coalesce(v_body->'error'->>'message', 'HTTP ' || v_status::text));
+    END IF;
+    v_body := coalesce(v_content::jsonb, '{}'::jsonb);
+    v_completion := coalesce(v_body->'choices'->0, '{}'::jsonb);
+    v_content := coalesce(v_completion->'message'->>'content', '');
+    IF length(v_content) = 0 THEN
+      DELETE FROM public.ai_tutor_messages WHERE id = v_msg_id AND role = 'user';
+      UPDATE public.ai_tutor_conversations SET openai_job = NULL WHERE id = v_conv_id;
+      RETURN jsonb_build_object('error', 'The AI tutor returned an empty response — please rephrase your question.');
+    END IF;
+    INSERT INTO public.ai_tutor_messages (conversation_id, profile_id, role, content, steps)
+    VALUES (v_conv_id, v_profile_id, 'assistant', v_content, coalesce(v_content::jsonb, '{}'::jsonb))
+    RETURNING id INTO v_msg_id;
+    UPDATE public.ai_tutor_conversations SET updated_at = now(), openai_job = NULL WHERE id = v_conv_id;
+    INSERT INTO public.audit_logs (actor_profile_id, actor_user_id, action, entity_type, entity_id, details)
+    VALUES (v_profile_id, auth.uid(), 'ai_tutor_message', 'ai_tutor_messages', v_msg_id, jsonb_build_object('conversation_id', v_conv_id, 'usage', coalesce(v_body->'usage', '{}'::jsonb)));
+    RETURN jsonb_build_object(
+      'conversation_id', v_conv_id,
+      'message_id', v_msg_id,
+      'role', 'assistant',
+      'content', v_content,
+      'steps', coalesce(v_content::jsonb, '{}'::jsonb),
+      'usage', coalesce(v_body->'usage', '{}'::jsonb),
+      'quota_used', v_used,
+      'quota_limit', v_quota
+    );
+  END IF;
+
+  -- Fresh path: store the user message and schedule the OpenAI job
+  INSERT INTO public.ai_tutor_messages (conversation_id, profile_id, role, content)
+  VALUES (v_conv_id, v_profile_id, 'user', trim(p_message))
+  RETURNING id INTO v_msg_id;
+  UPDATE public.ai_tutor_conversations SET updated_at = now() WHERE id = v_conv_id;
+
+  SELECT s.value INTO v_secret FROM public.app_secrets s WHERE s.name = 'openai_api_key';
+  IF v_secret IS NULL OR length(v_secret) < 10 THEN
+    DELETE FROM public.ai_tutor_messages WHERE id = v_msg_id AND role = 'user';
+    RETURN jsonb_build_object('error', 'The AI Accounting Tutor is not configured yet.');
+  END IF;
+
+  SELECT coalesce(jsonb_agg(jsonb_build_object('role', m.role, 'content', m.content) ORDER BY m.created_at, m.id) FILTER (WHERE m.role IN ('user','assistant')), '[]'::jsonb) INTO v_history
+  FROM public.ai_tutor_messages m WHERE m.conversation_id = v_conv_id;
+  v_history := coalesce(v_history, '[]'::jsonb);

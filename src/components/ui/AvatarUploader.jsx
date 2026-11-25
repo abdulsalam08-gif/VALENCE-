@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { useAuth, useCart, usePublicData, useUi } from '../../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../../context/PlatformContext';
 import { useToast } from '../../context/ToastContext';
 import { uploadAvatar } from '../../lib/auth';
 import { Camera, Loader2, Check, X } from 'lucide-react';

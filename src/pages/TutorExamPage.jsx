@@ -10,7 +10,7 @@ import {
   ArrowRight,
   ShieldCheck,
 } from 'lucide-react';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../context/PlatformContext';
 import { useToast } from '../context/ToastContext';
 import Badge from '../components/ui/Badge';
 import BrandLogo from '../components/ui/BrandLogo';

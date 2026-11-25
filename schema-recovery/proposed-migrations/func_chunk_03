@@ -1,0 +1,320 @@
+
+  v_job := net.http_post(
+    'https://api.openai.com/v1/chat/completions',
+    jsonb_build_object(
+      'model', 'gpt-4o-mini',
+      'temperature', 0.4,
+      'response_format', jsonb_build_object('type', 'json_object'),
+      'messages', jsonb_build_array(jsonb_build_object('role', 'system', 'content', 'You are VALENCE''s AI Accounting Tutor, helping ATSWA and ICAN candidates and accounting students understand accounting, bookkeeping, taxation and financial reporting. Always answer with strict JSON: {"summary": "one-sentence summary", "steps": [{"step": 1, "title": "Understanding the Question", "content": "..."}, {"step": 2, "title": "Relevant Principle", "content": "..."}, {"step": 3, "title": "Theory Explained", "content": "..."}, {"step": 4, "title": "Step-by-Step Solution", "content": "..."}, {"step": 5, "title": "Final Answer", "content": "..."}, {"step": 6, "title": "Common Mistakes", "content": "..."}, {"step": 7, "title": "Practice Tip", "content": "..."}]}. Provide exactly these 7 steps in this order. Be pedagogical, accurate and concise. If the question is not accounting-related, politely steer back to accounting topics.')) || v_history || jsonb_build_array(jsonb_build_object('role', 'user', 'content', p_message))
+    ),
+    '{}'::jsonb,
+    jsonb_build_object('Authorization', 'Bearer ' || v_secret, 'Content-Type', 'application/json'),
+    30000
+  );
+  UPDATE public.ai_tutor_conversations SET openai_job = v_job WHERE id = v_conv_id;
+  RETURN jsonb_build_object('status', 'processing', 'conversation_id', v_conv_id, 'message_id', v_msg_id, 'message', 'The AI tutor request is being processed — retrying to fetch the reply...');
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.list_ai_tutor_conversations()
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_convs jsonb;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  SELECT coalesce(jsonb_agg(jsonb_build_object(
+      'id', c.id,
+      'title', c.title,
+      'created_at', c.created_at,
+      'updated_at', c.updated_at,
+      'message_count', (SELECT count(*) FROM public.ai_tutor_messages m WHERE m.conversation_id = c.id)
+    ) ORDER BY c.updated_at DESC), '[]'::jsonb) INTO v_convs
+  FROM public.ai_tutor_conversations c
+  WHERE c.profile_id = v_profile_id;
+  RETURN coalesce(v_convs, '[]'::jsonb);
+END;
+$function$;
+
+-- ============================================================================
+-- SECTION 11: MESSAGING / COMMUNITY FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.send_message(p_conversation_id uuid, p_content text, p_message_type text, p_attachment_url text, p_attachment_type text, p_attachment_name text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_msg uuid;
+  v_type text;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF NOT public.is_conversation_participant(p_conversation_id) THEN
+    RETURN jsonb_build_object('error', 'You are not a member of this conversation.');
+  END IF;
+  v_type := coalesce(p_message_type, 'text');
+  IF NOT (v_type IN ('text','voice','image','file')) THEN
+    RETURN jsonb_build_object('error', 'Invalid message type.');
+  END IF;
+  IF v_type = 'text' AND (p_content IS NULL OR length(trim(p_content)) < 1) THEN
+    RETURN jsonb_build_object('error', 'Message content cannot be empty.');
+  END IF;
+  IF v_type IN ('voice','image','file') AND (p_attachment_url IS NULL OR length(trim(p_attachment_url)) < 1) THEN
+    RETURN jsonb_build_object('error', 'An attachment URL is required for this message type.');
+  END IF;
+  INSERT INTO public.messages (conversation_id, sender_profile_id, content, message_type)
+  VALUES (p_conversation_id, v_profile_id, coalesce(p_content, ''), v_type)
+  RETURNING id INTO v_msg;
+  IF p_attachment_url IS NOT NULL AND length(trim(p_attachment_url)) > 0 THEN
+    INSERT INTO public.message_attachments (message_id, file_url, file_type, file_name)
+    VALUES (v_msg, trim(p_attachment_url), p_attachment_type, p_attachment_name);
+  END IF;
+  RETURN jsonb_build_object('status', 'sent', 'message_id', v_msg, 'conversation_id', p_conversation_id, 'message_type', v_type);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.toggle_follow(p_profile_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_existing uuid;
+  v_following boolean;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF v_profile_id = p_profile_id THEN
+    RETURN jsonb_build_object('error', 'You cannot follow yourself.');
+  END IF;
+  SELECT id INTO v_existing FROM public.user_follows WHERE follower_profile_id = v_profile_id AND followed_profile_id = p_profile_id;
+  IF v_existing IS NOT NULL THEN
+    DELETE FROM public.user_follows WHERE id = v_existing;
+    v_following := false;
+  ELSE
+    IF EXISTS (SELECT 1 FROM public.user_blocks WHERE blocker_profile_id = v_profile_id AND blocked_profile_id = p_profile_id) THEN
+      RETURN jsonb_build_object('error', 'You have blocked this user.');
+    END IF;
+    INSERT INTO public.user_follows (follower_profile_id, followed_profile_id) VALUES (v_profile_id, p_profile_id);
+    v_following := true;
+  END IF;
+  RETURN jsonb_build_object('status', 'ok', 'following', v_following, 'profile_id', p_profile_id);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.toggle_conversation_mute(p_conversation_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_muted boolean;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF NOT public.is_conversation_participant(p_conversation_id) THEN
+    RETURN jsonb_build_object('error', 'You are not a member of this conversation.');
+  END IF;
+  UPDATE public.conversation_members SET muted = NOT muted
+  WHERE conversation_id = p_conversation_id AND profile_id = v_profile_id
+  RETURNING muted INTO v_muted;
+  RETURN jsonb_build_object('status', 'ok', 'conversation_id', p_conversation_id, 'muted', v_muted);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.join_study_group(p_group_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_member uuid;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.study_group_members WHERE study_group_id = p_group_id AND profile_id = v_profile_id) THEN
+    RETURN jsonb_build_object('status', 'ok', 'joined', false, 'message', 'Already a member of this study group.');
+  END IF;
+  INSERT INTO public.study_group_members (study_group_id, profile_id, role, status)
+  VALUES (p_group_id, v_profile_id, 'member', 'active')
+  RETURNING id INTO v_member;
+  RETURN jsonb_build_object('status', 'ok', 'joined', true, 'group_id', p_group_id);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.leave_study_group(p_group_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  DELETE FROM public.study_group_members WHERE study_group_id = p_group_id AND profile_id = v_profile_id;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('error', 'You are not a member of this study group.');
+  END IF;
+  RETURN jsonb_build_object('status', 'ok', 'left', true, 'group_id', p_group_id);
+END;
+$function$;
+
+-- ============================================================================
+-- SECTION 12: REPORTING / MODERATION FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.report_content(p_target_type text, p_target_id uuid, p_reason text, p_description text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_report uuid;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF p_target_type IS NULL OR p_target_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Target type and id are required.');
+  END IF;
+  INSERT INTO public.content_reports (reporter_profile_id, target_type, target_id, reason, description)
+  VALUES (v_profile_id, p_target_type, p_target_id, p_reason, p_description)
+  RETURNING id INTO v_report;
+  RETURN jsonb_build_object('status', 'reported', 'report_id', v_report, 'message', 'Your report has been submitted for moderation.');
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.report_message(p_message_id uuid, p_reason text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_msg record;
+  v_report uuid;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  SELECT * INTO v_msg FROM public.messages WHERE id = p_message_id;
+  IF v_msg IS NULL THEN
+    RETURN jsonb_build_object('error', 'Message not found.');
+  END IF;
+  IF NOT public.is_conversation_participant(v_msg.conversation_id) THEN
+    RETURN jsonb_build_object('error', 'You are not a member of this conversation.');
+  END IF;
+  IF p_reason IS NULL OR length(trim(p_reason)) < 3 THEN
+    RETURN jsonb_build_object('error', 'A reason of at least 3 characters is required.');
+  END IF;
+  INSERT INTO public.content_reports (reporter_profile_id, target_type, target_id, reason, description)
+  VALUES (v_profile_id, 'message', p_message_id, trim(p_reason), '')
+  RETURNING id INTO v_report;
+  RETURN jsonb_build_object('status', 'reported', 'report_id', v_report, 'message', 'Your report has been submitted for moderation.');
+END;
+$function$;
+
+-- ============================================================================
+-- SECTION 13: OPPORTUNITY FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.submit_opportunity_application(p_opportunity_id uuid, p_application_text text, p_document_urls text[] DEFAULT NULL::text[])
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_profile uuid; BEGIN SELECT id INTO v_profile FROM public.profiles WHERE user_id = auth.uid() LIMIT 1; IF v_profile IS NULL THEN RETURN jsonb_build_object('error', 'No profile found for this account'); END IF; IF NOT EXISTS (SELECT 1 FROM public.opportunities WHERE id = p_opportunity_id AND status = 'published') THEN RETURN jsonb_build_object('error', 'Opportunity not found or not published'); END IF; IF EXISTS (SELECT 1 FROM public.opportunity_applications WHERE opportunity_id = p_opportunity_id AND profile_id = v_profile) THEN RETURN jsonb_build_object('error', 'You have already applied for this opportunity'); END IF; INSERT INTO public.opportunity_applications (opportunity_id, profile_id, application_text, document_urls, status) VALUES (p_opportunity_id, v_profile, p_application_text, COALESCE(p_document_urls, ARRAY[]::text[]), 'submitted') RETURNING id; RETURN jsonb_build_object('status', 'ok', 'message', 'Application submitted'); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.withdraw_opportunity_application(p_application_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_profile uuid; BEGIN SELECT id INTO v_profile FROM public.profiles WHERE user_id = auth.uid() LIMIT 1; IF NOT is_admin_user() AND NOT EXISTS (SELECT 1 FROM public.opportunity_applications WHERE id = p_application_id AND profile_id = v_profile) THEN RETURN jsonb_build_object('error', 'Application not found'); END IF; UPDATE public.opportunity_applications SET status = 'withdrawn', updated_at = now() WHERE id = p_application_id; RETURN jsonb_build_object('status', 'ok', 'message', 'Application withdrawn'); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.review_opportunity_application(p_application_id uuid, p_decision text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_actor uuid; BEGIN IF NOT is_admin_user() THEN RETURN jsonb_build_object('error', 'Admins only'); END IF; IF p_decision NOT IN ('shortlisted', 'rejected') THEN RETURN jsonb_build_object('error', 'Decision must be shortlisted or rejected'); END IF; UPDATE public.opportunity_applications SET status = p_decision, updated_at = now() WHERE id = p_application_id; v_actor := (SELECT id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1); RETURN jsonb_build_object('status', 'ok', 'application_id', p_application_id, 'decision', p_decision); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+-- ============================================================================
+-- SECTION 14: ADVERTISING MANAGEMENT FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.manage_advertiser(p_advertiser_id uuid DEFAULT NULL::uuid, p_centre_name text DEFAULT NULL::text, p_category text DEFAULT NULL::text, p_address text DEFAULT ''::text, p_contact_details text DEFAULT ''::text, p_website text DEFAULT ''::text, p_social_links text[] DEFAULT NULL::text[], p_business_description text DEFAULT ''::text, p_areas_of_specialisation text[] DEFAULT NULL::text[], p_programmes_offered text[] DEFAULT NULL::text[], p_credentials text DEFAULT ''::text, p_isbn_or_publisher text DEFAULT ''::text, p_logo_url text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_profile_id uuid; v_advertiser_id uuid; BEGIN SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1; IF v_profile_id IS NULL THEN RETURN jsonb_build_object('error', 'Profile not found for this account.'); END IF; IF p_centre_name IS NULL OR trim(p_centre_name) = '' THEN RETURN jsonb_build_object('error', 'An entity/centre name is required.'); END IF; IF p_category NOT IN ('physical_centre', 'textbook_author', 'textbook_vendor') THEN RETURN jsonb_build_object('error', 'Invalid advertiser category.'); END IF; IF p_category IN ('textbook_author','textbook_vendor') AND (p_isbn_or_publisher IS NULL OR trim(p_isbn_or_publisher) = '') THEN RETURN jsonb_build_object('error', 'ISBN or publisher details are required for textbook categories.'); END IF; IF p_advertiser_id IS NOT NULL THEN SELECT id INTO v_advertiser_id FROM public.advertisers WHERE id = p_advertiser_id AND profile_id = v_profile_id; IF NOT FOUND THEN RETURN jsonb_build_object('error', 'Advertiser not found.'); END IF; ELSE v_advertiser_id := gen_random_uuid(); END IF; INSERT INTO public.advertisers (id, profile_id, centre_name, category, logo_url, address, contact_details, website, social_links, business_description, areas_of_specialisation, programmes_offered, credentials, isbn_or_publisher, verification_status, created_at, updated_at) VALUES (v_advertiser_id, v_profile_id, p_centre_name, p_category, p_logo_url, p_address, p_contact_details, p_website, p_social_links, p_business_description, p_areas_of_specialisation, p_programmes_offered, p_credentials, p_isbn_or_publisher, 'pending', now(), now()) ON CONFLICT (id) DO UPDATE SET centre_name = EXCLUDED.centre_name, category = EXCLUDED.category, logo_url = EXCLUDED.logo_url, address = EXCLUDED.address, contact_details = EXCLUDED.contact_details, website = EXCLUDED.website, social_links = EXCLUDED.social_links, business_description = EXCLUDED.business_description, areas_of_specialisation = EXCLUDED.areas_of_specialisation, programmes_offered = EXCLUDED.programmes_offered, credentials = EXCLUDED.credentials, isbn_or_publisher = EXCLUDED.isbn_or_publisher, updated_at = now(); RETURN jsonb_build_object('status','ok','advertiser_id',v_advertiser_id,'message','Advertiser saved'); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.manage_advertising_campaign(p_campaign_id uuid DEFAULT NULL::uuid, p_advertiser_id uuid DEFAULT NULL::uuid, p_package_id uuid DEFAULT NULL::uuid, p_campaign_name text DEFAULT NULL::text, p_banner_url text DEFAULT NULL::text, p_copy_text text DEFAULT ''::text, p_contact_link text DEFAULT NULL::text, p_target_audiences text[] DEFAULT NULL::text[], p_placements text[] DEFAULT NULL::text[], p_weeks integer DEFAULT 1, p_start_date timestamp with time zone DEFAULT NULL::timestamp with time zone, p_end_date timestamp with time zone DEFAULT NULL::timestamp with time zone)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_profile_id uuid; v_advertiser record; v_pkg record; v_campaign_id uuid; v_total int; v_placement text; v_count int; BEGIN SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1; IF v_profile_id IS NULL THEN RETURN jsonb_build_object('error', 'Profile not found for this account.'); END IF; SELECT * INTO v_advertiser FROM public.advertisers WHERE id = p_advertiser_id; IF NOT FOUND THEN RETURN jsonb_build_object('error', 'Advertiser not found.'); END IF; IF v_advertiser.profile_id IS DISTINCT FROM v_profile_id THEN RETURN jsonb_build_object('error', 'This advertiser does not belong to your account.'); END IF; IF v_advertiser.verification_status <> 'verified' THEN RETURN jsonb_build_object('error', 'Your advertiser profile must be verified before booking a campaign.'); END IF; IF p_campaign_name IS NULL OR trim(p_campaign_name) = '' THEN RETURN jsonb_build_object('error', 'A campaign name is required.'); END IF; SELECT * INTO v_pkg FROM public.advertising_packages WHERE id = p_package_id; IF NOT FOUND THEN RETURN jsonb_build_object('error', 'Selected advertising package not found.'); END IF; v_count := COALESCE(array_length(p_placements, 1), 1); IF v_count < 1 THEN v_count := 1; END IF; IF v_count > 9 THEN v_count := 9; END IF; v_total := GREATEST(p_weeks,1) * v_count * COALESCE(v_pkg.price_ngn, 10000); IF p_campaign_id IS NOT NULL THEN SELECT id INTO v_campaign_id FROM public.advertising_campaigns WHERE id = p_campaign_id AND advertiser_id = p_advertiser_id; IF NOT FOUND THEN RETURN jsonb_build_object('error', 'Campaign not found.'); END IF; DELETE FROM public.advertising_placements WHERE campaign_id = v_campaign_id; ELSE v_campaign_id := gen_random_uuid(); END IF; INSERT INTO public.advertising_campaigns (id, advertiser_id, package_id, campaign_name, banner_url, promotional_images, copy_text, contact_link, target_audiences, placements, weeks, placement_count, total_amount_ngn, category, start_date, end_date, status, payment_verified_at, created_at, updated_at) VALUES (v_campaign_id, p_advertiser_id, p_package_id, p_campaign_name, p_banner_url, NULL, p_copy_text, p_contact_link, p_target_audiences, p_placements, GREATEST(p_weeks,1), v_count, v_total, v_advertiser.category, p_start_date, p_end_date, 'pending_payment', NULL, now(), now()) ON CONFLICT (id) DO UPDATE SET package_id = EXCLUDED.package_id, campaign_name = EXCLUDED.campaign_name, banner_url = EXCLUDED.banner_url, copy_text = EXCLUDED.copy_text, contact_link = EXCLUDED.contact_link, target_audiences = EXCLUDED.target_audiences, placements = EXCLUDED.placements, weeks = EXCLUDED.weeks, placement_count = EXCLUDED.placement_count, total_amount_ngn = EXCLUDED.total_amount_ngn, start_date = EXCLUDED.start_date, end_date = EXCLUDED.end_date, status = 'pending_payment', payment_verified_at = NULL, updated_at = now(); FOR v_placement IN SELECT unnest(COALESCE(p_placements, ARRAY['featured-dir']::text[])) LOOP INSERT INTO public.advertising_placements (campaign_id, placement_name, placement_location, created_at) VALUES (v_campaign_id, v_placement, NULL, now()); END LOOP; RETURN jsonb_build_object('status','ok','campaign_id',v_campaign_id,'total_amount_ngn',v_total,'weeks',GREATEST(p_weeks,1),'placement_count',v_count,'message','Campaign created - complete payment to activate'); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.manage_advertising_package(p_package_id uuid DEFAULT NULL::uuid, p_name text DEFAULT NULL::text, p_price_ngn integer DEFAULT NULL::integer, p_duration_days integer DEFAULT 7, p_placements text[] DEFAULT NULL::text[], p_banner_sizes text[] DEFAULT NULL::text[], p_target_audiences text[] DEFAULT NULL::text[], p_campaign_limits integer DEFAULT 1, p_promotional_offers text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_package_id uuid; BEGIN IF NOT is_admin_user() THEN RETURN jsonb_build_object('error', 'Admins only'); END IF; IF p_name IS NULL OR trim(p_name) = '' THEN RETURN jsonb_build_object('error', 'Package name is required.'); END IF; IF p_price_ngn IS NULL OR p_price_ngn <= 0 THEN RETURN jsonb_build_object('error', 'Package price must be positive.'); END IF; IF p_package_id IS NOT NULL THEN v_package_id := p_package_id; ELSE v_package_id := gen_random_uuid(); END IF; INSERT INTO public.advertising_packages (id, name, price_ngn, duration_days, placements, banner_sizes, target_audiences, campaign_limits, promotional_offers, created_at, updated_at) VALUES (v_package_id, p_name, p_price_ngn, p_duration_days, p_placements, p_banner_sizes, p_target_audiences, p_campaign_limits, p_promotional_offers, now(), now()) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, price_ngn = EXCLUDED.price_ngn, duration_days = EXCLUDED.duration_days, placements = EXCLUDED.placements, banner_sizes = EXCLUDED.banner_sizes, target_audiences = EXCLUDED.target_audiences, campaign_limits = EXCLUDED.campaign_limits, promotional_offers = EXCLUDED.promotional_offers, updated_at = now(); RETURN jsonb_build_object('status','ok','package_id',v_package_id,'message','Package saved'); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.record_ad_click(p_campaign_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_campaign record; v_clicks int; v_impressions int; BEGIN SELECT * INTO v_campaign FROM public.advertising_campaigns WHERE id = p_campaign_id; IF NOT FOUND THEN RETURN jsonb_build_object('error', 'Campaign not found.'); END IF; IF v_campaign.status <> 'active' THEN RETURN jsonb_build_object('error', 'Campaign is not active.'); END IF; IF v_campaign.end_date IS NOT NULL AND v_campaign.end_date < now() THEN RETURN jsonb_build_object('error', 'Campaign has ended.'); END IF; INSERT INTO public.advertising_clicks (campaign_id, click_count, date, created_at) VALUES (p_campaign_id, 1, current_date, now()) ON CONFLICT (campaign_id, date) DO UPDATE SET click_count = public.advertising_clicks.click_count + 1; UPDATE public.advertising_campaigns SET total_clicks = COALESCE(total_clicks,0) + 1, updated_at = now() WHERE id = p_campaign_id; UPDATE public.advertisers SET total_clicks = COALESCE(total_clicks,0) + 1, updated_at = now() WHERE id = v_campaign.advertiser_id; SELECT COALESCE((SELECT sum(click_count) FROM public.advertising_clicks WHERE campaign_id = p_campaign_id),0), COALESCE((SELECT sum(impression_count) FROM public.advertising_impressions WHERE campaign_id = p_campaign_id),0) INTO v_clicks, v_impressions; RETURN jsonb_build_object('status','ok','campaign_id',p_campaign_id,'clicks',v_clicks,'impressions',v_impressions,'contact_link',v_campaign.contact_link,'banner_url',v_campaign.banner_url,'copy_text',v_campaign.copy_text,'advertiser_id',v_campaign.advertiser_id); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.record_ad_impression(p_campaign_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_campaign record; v_impressions int; v_clicks int; BEGIN SELECT * INTO v_campaign FROM public.advertising_campaigns WHERE id = p_campaign_id; IF NOT FOUND THEN RETURN jsonb_build_object('error', 'Campaign not found.'); END IF; IF v_campaign.status <> 'active' THEN RETURN jsonb_build_object('error', 'Campaign is not active.'); END IF; IF v_campaign.end_date IS NOT NULL AND v_campaign.end_date < now() THEN RETURN jsonb_build_object('error', 'Campaign has ended.'); END IF; INSERT INTO public.advertising_impressions (campaign_id, impression_count, date, created_at) VALUES (p_campaign_id, 1, current_date, now()) ON CONFLICT (campaign_id, date) DO UPDATE SET impression_count = public.advertising_impressions.impression_count + 1; UPDATE public.advertising_campaigns SET total_impressions = COALESCE(total_impressions,0) + 1, updated_at = now() WHERE id = p_campaign_id; UPDATE public.advertisers SET total_impressions = COALESCE(total_impressions,0) + 1, updated_at = now() WHERE id = v_campaign.advertiser_id; SELECT COALESCE((SELECT sum(impression_count) FROM public.advertising_impressions WHERE campaign_id = p_campaign_id),0), COALESCE((SELECT sum(click_count) FROM public.advertising_clicks WHERE campaign_id = p_campaign_id),0) INTO v_impressions, v_clicks; RETURN jsonb_build_object('status','ok','campaign_id',p_campaign_id,'impressions',v_impressions,'clicks',v_clicks); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.submit_advertiser_verification(p_verification_type text, p_details text DEFAULT ''::text, p_document_url text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_profile_id uuid; v_advertiser_id uuid; v_verification_id uuid; BEGIN SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1; IF v_profile_id IS NULL THEN RETURN jsonb_build_object('error', 'Profile not found for this account.'); END IF; SELECT id INTO v_advertiser_id FROM public.advertisers WHERE profile_id = v_profile_id LIMIT 1; IF NOT FOUND THEN RETURN jsonb_build_object('error', 'Set up your advertiser profile first.'); END IF; IF p_verification_type IS NULL OR trim(p_verification_type) = '' THEN RETURN jsonb_build_object('error', 'Verification type is required.'); END IF; INSERT INTO public.advertiser_verifications (advertiser_id, status, notes, created_at, updated_at) VALUES (v_advertiser_id, 'pending', p_details, now(), now()) RETURNING id INTO v_verification_id; UPDATE public.advertisers SET verification_status = 'pending', updated_at = now() WHERE id = v_advertiser_id; RETURN jsonb_build_object('status','ok','verification_id',v_verification_id,'message','Verification request submitted'); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;

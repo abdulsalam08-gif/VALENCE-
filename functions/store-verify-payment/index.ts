@@ -69,27 +69,37 @@ Deno.serve(async (req) => {
       );
     }
 
-    // Server-side verification against Paystack when a secret key is configured
+    // Server-side verification against Paystack is MANDATORY.
+    // FAIL-CLOSED (security fix): never mark an order paid on an unverified
+    // client callback. If the secret key is not configured, refuse instead of
+    // trusting the client-supplied success callback.
     const secretKey = Deno.env.get('PAYSTACK_SECRET_KEY');
+    if (!secretKey) {
+      return jsonResponse(
+        {
+          error:
+            'Paystack server-side verification is not configured. Payment cannot be confirmed without PAYSTACK_SECRET_KEY.',
+        },
+        503
+      );
+    }
     let serverVerified = false;
-    if (secretKey) {
-      try {
-        const res = await fetch(
-          `https://api.paystack.co/transaction/verify/${encodeURIComponent(paystack_reference)}`,
-          { headers: { Authorization: `Bearer ${secretKey}` } }
+    try {
+      const res = await fetch(
+        `https://api.paystack.co/transaction/verify/${encodeURIComponent(paystack_reference)}`,
+        { headers: { Authorization: `Bearer ${secretKey}` } }
+      );
+      const data = await res.json();
+      const txStatus = data?.data?.status || null;
+      serverVerified = data?.status === 'success' && txStatus === 'success';
+      if (!serverVerified) {
+        return jsonResponse(
+          { error: `Paystack verification failed (transaction status: ${txStatus || 'unknown'}).` },
+          402
         );
-        const data = await res.json();
-        const txStatus = data?.data?.status || null;
-        serverVerified = data?.status === 'success' && txStatus === 'success';
-        if (!serverVerified) {
-          return jsonResponse(
-            { error: `Paystack verification failed (transaction status: ${txStatus || 'unknown'}).` },
-            402
-          );
-        }
-      } catch (err) {
-        return jsonResponse({ error: `Paystack verification error: ${err.message}` }, 502);
       }
+    } catch (err) {
+      return jsonResponse({ error: `Paystack verification error: ${err.message}` }, 502);
     }
 
     const nowIso = new Date().toISOString();

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Sparkles, Radio } from 'lucide-react';
-import { useAuth, useCart, usePublicData, useUi } from '../../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../../context/PlatformContext';
 
 function shuffleList(list) {
   const copy = [...list];

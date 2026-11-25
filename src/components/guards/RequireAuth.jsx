@@ -1,6 +1,6 @@
 import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { useAuth, useCart, usePublicData, useUi } from '../../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../../context/PlatformContext';
 
 export function RequireAuth({ children }) {
   const { user } = useAuth();

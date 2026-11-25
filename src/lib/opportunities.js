@@ -20,6 +20,18 @@ export async function fetchOpportunities(category = null, limit = 50, offset = 0
   return unwrap({ data, error }, 'Failed to load opportunities');
 }
 
+// Admin-only: returns ALL rows (drafts + published). The public
+// fetch_opportunities RPC only surfaces published rows, and the
+// opportunities table has no admin SELECT policy, so admin management
+// goes through this definer RPC.
+export async function fetchAllOpportunities(limit = 100, offset = 0) {
+  const { data, error } = await supabase.rpc('fetch_all_opportunities', {
+    p_limit: limit,
+    p_offset: offset,
+  });
+  return unwrap({ data, error }, 'Failed to load opportunities');
+}
+
 export async function fetchOpportunityDetails(opportunityId) {
   const { data, error } = await supabase.rpc('fetch_opportunity_details', {
     p_opportunity_id: opportunityId,

@@ -7,6 +7,7 @@ import {
   MessageCircle,
   ExternalLink,
   ArrowRight,
+  ArrowLeft,
   Scale,
   ShieldCheck,
   AlertTriangle,
@@ -15,14 +16,18 @@ import {
   Clock,
   HelpCircle,
   ChevronDown,
+  ChevronRight,
   ClipboardList,
   Sparkles,
+  Award,
+  GraduationCap,
+  FileQuestion,
 } from 'lucide-react';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, usePublicData } from '../context/PlatformContext';
 import { useToast } from '../context/ToastContext';
 import Badge from '../components/ui/Badge';
 import CountdownTimer from '../components/ui/CountdownTimer';
-import UniversitySelect from '../components/ui/UniversitySelect';
+import TasterDrawer from '../components/TasterDrawer';
 import {
   calculateIcanTuition,
   evaluateIcanExemptions,
@@ -35,7 +40,6 @@ export default function IcanPage() {
   const navigate = useNavigate();
   const { isLevelUnlocked, handleUnlockLevel } = useAuth();
   const { icanLevels, allIcanCourses, exemptionRules, candidateFaqs, icanRegistrationProcess, completionTimelines, sessions, settings } = usePublicData();
-  const { openWhatsAppModal } = useUi();
   const toast = useToast();
   const [unlocking, setUnlocking] = useState(false);
 
@@ -80,16 +84,17 @@ export default function IcanPage() {
     }
   }, [activeTab, isLevelTab, icanLevels]);
 
+  // 3-click exemption wizard state
   const [exInput, setExInput] = useState({
-    qualificationKey: 'bsc_hnd_accounting_accredited',
-    institution: '',
+    qualificationKey: 'olevel_direct',
     graduationYear: '2025',
-    courseStudied: 'Accounting',
     professionalQualification: 'NONE',
     priorPassedCodes: [],
     supportingDocNote: '',
   });
+  const [exStep, setExStep] = useState(1);
   const [exResult, setExResult] = useState(null);
+  const [tasterOpen, setTasterOpen] = useState(false);
 
   const activeDiet = icanSessions.find((s) => s.id === selectedDietId) || icanSessions[0];
   const dietLifecycle = getSessionLifecycle(activeDiet);
@@ -115,10 +120,10 @@ export default function IcanPage() {
     }));
   };
 
-  const runExemptionCheck = (e) => {
-    e.preventDefault();
+  const showExemptionResults = () => {
     const res = evaluateIcanExemptions(exInput, allIcanCourses, exemptionRules);
     setExResult(res);
+    setExStep(3);
     toast.success(
       `Recommended Start: ${res.startingLevel}`,
       res.isAtswaRoute
@@ -127,7 +132,12 @@ export default function IcanPage() {
     );
   };
 
-  const whatsappEnquiryButtons = [
+  const restartExemption = () => {
+    setExStep(1);
+    setExResult(null);
+  };
+
+  const enquiryButtons = [
     { label: 'ICAN Registration Enquiry', category: 'ICAN Official Registration Fee Assistance' },
     { label: 'Examination Fee Enquiry', category: 'ICAN Official Examination Fee Assistance' },
     { label: 'Subscription & Dev. Levy Enquiry', category: 'ICAN Official Annual Subscription & Levy Assistance' },
@@ -247,7 +257,7 @@ export default function IcanPage() {
       {isLevelTab && (
         <section className="py-14 sm:py-18">
           <div className="v-container grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
-            {/* Left: Courses, 3-Day Timetable, Registration Process & WhatsApp Desk */}
+            {/* Left: Courses, 3-Day Timetable, Registration Process & Email Support Desk */}
             <div className="lg:col-span-7 space-y-6">
               <div className="v-card p-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -259,7 +269,15 @@ export default function IcanPage() {
                       Clear all papers in this stage to advance · Selecting 3+ papers qualifies for an automatic 25% online tuition discount upon unlocking.
                     </p>
                   </div>
-                  <button
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTasterOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#16C784]/10 border border-[#16C784]/30 px-3 py-1.5 text-xs font-semibold text-[#16C784] hover:bg-[#16C784]/20 transition-colors"
+                    >
+                      <FileQuestion className="h-3.5 w-3.5" /> Preview Taster
+                    </button>
+                    <button
                     type="button"
                     onClick={() =>
                       setSelectedCourseIds(
@@ -274,6 +292,7 @@ export default function IcanPage() {
                       ? 'Clear all'
                       : `Select all ${activeLevel.courses.length}`}
                   </button>
+                </div>
                 </div>
 
                 <div className="space-y-2.5">
@@ -424,30 +443,24 @@ export default function IcanPage() {
                 </div>
               </div>
 
-              {/* Official ICAN Fee & Exemption Assistance via WhatsApp */}
+              {/* Official ICAN Fee & Exemption Assistance via email */}
               <div className="v-card p-6 space-y-4">
-                <Badge variant="neutral">24/7 WhatsApp Support · {settings.whatsappNumber}</Badge>
+                <Badge variant="neutral">Official Email Support · {settings.email}</Badge>
                 <h3 className="font-display text-lg font-bold text-white">
                   Official ICAN Fee &amp; Exemption Assistance
                 </h3>
                 <p className="text-xs leading-relaxed text-[#9AA4B2]">
-                  Official ICAN student registration, annual subscription, one-time development levy, exemption processing, and examination fee assistance are handled via prefilled WhatsApp support. All online tuition and level unlocks run strictly in-app via Paystack, while independent verified physical tuition centres are listed in our{' '}
+                  Official ICAN student registration, annual subscription, one-time development levy, exemption processing, and examination fee assistance are handled via the VALENCE support desk email. All online tuition and level unlocks run strictly in-app via Paystack, while independent verified physical tuition centres are listed in our{' '}
                   <Link to="/tuition-centres" className="text-[#16C784] underline">
                     Partner Directory
                   </Link>
                   .
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {whatsappEnquiryButtons.map((btn) => (
-                    <button
+                  {enquiryButtons.map((btn) => (
+                    <a
                       key={btn.label}
-                      type="button"
-                      onClick={() =>
-                        openWhatsAppModal({
-                          category: btn.category,
-                          level: `ICAN ${activeLevel.shortName} Level`,
-                        })
-                      }
+                      href={`mailto:${settings.email}?subject=${encodeURIComponent(btn.category)}`}
                       className="flex items-center justify-between rounded-xl bg-[#0B0E11] border border-white/[0.09] hover:border-[#16C784]/45 px-4 py-3 text-xs font-semibold text-[#F4F6F9] transition-colors group"
                     >
                       <span className="inline-flex items-center gap-2">
@@ -455,7 +468,7 @@ export default function IcanPage() {
                         {btn.label}
                       </span>
                       <ArrowRight className="h-3.5 w-3.5 text-[#667085] group-hover:text-[#16C784]" />
-                    </button>
+                    </a>
                   ))}
                 </div>
               </div>
@@ -588,7 +601,7 @@ export default function IcanPage() {
       )}
 
       {activeTab === 'exemptions' && (
-        /* ICAN EXEMPTION & STARTING-LEVEL GUIDANCE TOOL */
+        /* ICAN EXEMPTION & STARTING-LEVEL — 3-CLICK WIZARD (ACCA / Kaplan style) */
         <section className="py-14 sm:py-18">
           <div className="v-container space-y-8">
             {/* Official ICAN Accreditation, MCATI & Exemption Verification Strip */}
@@ -648,284 +661,424 @@ export default function IcanPage() {
               </a>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-              <form onSubmit={runExemptionCheck} className="lg:col-span-6 v-card p-6 sm:p-7 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="font-display text-xl font-bold text-white">
-                    Qualification & Starting-Level Check
-                  </h2>
-                  <Badge variant="green">Free Advisory Tool</Badge>
-                </div>
-
-                <div>
-                  <label className="v-label" htmlFor="ex-qual">
-                    Entry Route & Academic / Technical Qualification
-                  </label>
-                  <select
-                    id="ex-qual"
-                    value={exInput.qualificationKey}
-                    onChange={(e) => setExInput({ ...exInput, qualificationKey: e.target.value })}
-                    className="v-input text-xs"
-                  >
-                    {exemptionRules.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <UniversitySelect
-                  id="ex-university"
-                  label="Awarding Nigerian University / Polytechnic / Institution"
-                  value={exInput.institution}
-                  onChange={(val) => setExInput({ ...exInput, institution: val })}
-                />
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <label className="v-label" htmlFor="ex-year">Graduation Year</label>
-                    <input
-                      id="ex-year"
-                      type="number"
-                      min="1980"
-                      max="2032"
-                      value={exInput.graduationYear}
-                      onChange={(e) => setExInput({ ...exInput, graduationYear: e.target.value })}
-                      className="v-input"
-                    />
-                  </div>
-                  <div>
-                    <label className="v-label" htmlFor="ex-course">Course Studied</label>
-                    <input
-                      id="ex-course"
-                      type="text"
-                      value={exInput.courseStudied}
-                      onChange={(e) => setExInput({ ...exInput, courseStudied: e.target.value })}
-                      placeholder="e.g. Accounting"
-                      className="v-input"
-                    />
-                  </div>
-                  <div>
-                    <label className="v-label" htmlFor="ex-pro">Prof. Credential</label>
-                    <select
-                      id="ex-pro"
-                      value={exInput.professionalQualification}
-                      onChange={(e) =>
-                        setExInput({ ...exInput, professionalQualification: e.target.value })
-                      }
-                      className="v-input"
-                    >
-                      <option value="NONE">None</option>
-                      <option value="ACCA_AFFILIATE_MEMBER">ACCA</option>
-                      <option value="CITN_ACTI">CITN (ACTI)</option>
-                      <option value="CIMA_ACMA">CIMA</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <span className="v-label">Previous ICAN Examination History (Tick Passed Papers)</span>
-                  <div className="flex flex-wrap gap-1.5 mt-1">
-                    {allIcanCourses.map((c) => {
-                      const active = exInput.priorPassedCodes.includes(c.code);
-                      return (
-                        <button
-                          key={c.code}
-                          type="button"
-                          onClick={() => togglePriorPaper(c.code)}
-                          className={`rounded-lg px-2.5 py-1 text-xs font-display font-semibold border transition-colors ${
+            {/* 3-step wizard */}
+            <div className="rounded-2xl bg-[#11161C] border border-white/[0.10] p-6 sm:p-8">
+              {/* Progress bar */}
+              <div className="flex items-center justify-between gap-2 mb-7">
+                {[
+                  { n: 1, label: 'Qualification' },
+                  { n: 2, label: 'Refine' },
+                  { n: 3, label: 'Your Exemptions' },
+                ].map((s, idx) => {
+                  const active = exStep === s.n;
+                  const done = exStep > s.n;
+                  return (
+                    <React.Fragment key={s.n}>
+                      <div className="flex flex-col items-center gap-1.5 flex-1">
+                        <span
+                          className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-xs font-display font-bold transition-colors ${
                             active
-                              ? 'bg-[#16C784] text-[#06130D] border-[#16C784]'
-                              : 'bg-[#0B0E11] text-[#9AA4B2] border-white/[0.08] hover:text-white'
+                              ? 'bg-[#16C784] text-[#06130D]'
+                              : done
+                              ? 'bg-[#16C784]/20 text-[#16C784]'
+                              : 'bg-white/[0.06] text-[#667085]'
                           }`}
                         >
-                          {c.code}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="v-label" htmlFor="ex-docs">Supporting Documents Available</label>
-                  <input
-                    id="ex-docs"
-                    type="text"
-                    value={exInput.supportingDocNote}
-                    onChange={(e) => setExInput({ ...exInput, supportingDocNote: e.target.value })}
-                    placeholder="e.g. Official transcript, ND/AAT/BSc certificate, NYSC discharge"
-                    className="v-input"
-                  />
-                </div>
-
-                <button type="submit" className="v-btn-primary w-full py-3">
-                  <Scale className="h-4 w-4" /> Check Starting Level & Potential Exemptions
-                </button>
-              </form>
-
-              <div className="lg:col-span-6 space-y-5">
-                {!exResult ? (
-                  <div className="v-card p-7 space-y-5">
-                    <div className="flex items-center gap-3">
-                      <div className="h-11 w-11 rounded-2xl bg-[#16C784]/[0.12] border border-[#16C784]/25 flex items-center justify-center text-[#16C784] shrink-0">
-                        <FileCheck2 className="h-5 w-5" />
+                          {done ? <Check className="h-3.5 w-3.5" /> : s.n}
+                        </span>
+                        <span className={`text-[10.5px] font-semibold ${active ? 'text-white' : 'text-[#667085]'}`}>
+                          {s.label}
+                        </span>
                       </div>
-                      <div>
-                        <h3 className="font-display text-lg font-bold text-white">
-                          Quick Starting-Level Summary
-                        </h3>
-                        <p className="text-xs text-[#9AA4B2]">
-                          Run the form on the left for your full paper-by-paper breakdown.
-                        </p>
-                      </div>
-                    </div>
+                      {idx < 2 && (
+                        <div className={`h-px flex-1 -mt-5 ${exStep > s.n ? 'bg-[#16C784]/40' : 'bg-white/[0.08]'}`} />
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
 
-                    <div className="space-y-2 text-xs">
-                      {[
-                        { q: "O'Level or ND (Non-Accounting)", start: 'Start from ATS 1 (~2.5 yrs)' },
-                        { q: 'ND Banking & Finance', start: 'Start from ATS 2 (Exempt ATS 1)' },
-                        { q: 'ND Accounting', start: 'Start from ATS 3 (Exempt ATS 1 & 2)' },
-                        { q: 'B.Sc./HND Non-Accounting', start: 'Start from Foundation (~1.5 yrs)' },
-                        { q: 'Accounting (Non-Accredited School)', start: 'Foundation (usually MA only)' },
-                        { q: 'Accounting (ICAN-Accredited School)', start: 'Skills (Exempt Foundation + AAF · ~1 yr)' },
-                        { q: 'Accounting (MCATI Partner School)', start: 'Direct to Professional Level' },
-                      ].map((row) => (
-                        <div
-                          key={row.q}
-                          className="rounded-xl bg-[#0B0E11] border border-white/[0.07] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
-                        >
-                          <span className="text-[#D5DBE3] font-medium">{row.q}</span>
-                          <span className="font-display font-bold text-[#16C784]">{row.start}</span>
-                        </div>
-                      ))}
-                    </div>
-
-                    <p className="text-[11px] text-[#667085]">
-                      ICAN holds sole authority for final exemption approvals. VALENCE never automatically removes a course from enrolment.
+              {/* STEP 1 — pick qualification */}
+              {exStep === 1 && (
+                <div className="space-y-5 animate-fade-up">
+                  <div className="space-y-1">
+                    <h2 className="font-display text-xl font-bold text-white">
+                      Step 1 — What&apos;s your entry qualification?
+                    </h2>
+                    <p className="text-xs text-[#9AA4B2]">
+                      Pick your background — we&apos;ll instantly show your recommended starting level and any ATSWA or ICAN papers you may be exempted from.
                     </p>
                   </div>
-                ) : (
-                  <div className="v-card p-6 sm:p-7 space-y-5 animate-fade-up">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <Badge variant="green">Exemption & Entry Output</Badge>
-                      <span className="text-xs text-[#9AA4B2]">
-                        {exInput.institution || 'Candidate Assessment'} ({exInput.graduationYear})
-                      </span>
-                    </div>
 
-                    {/* Recommended Starting Level & Completion Estimate */}
-                    <div className="rounded-2xl bg-[#16C784]/10 border border-[#16C784]/35 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                      <div>
-                        <span className="text-[10.5px] uppercase tracking-wider text-[#9AA4B2] block">
-                          Recommended Starting Stage
-                        </span>
-                        <span className="font-display text-sm font-bold text-[#16C784]">
-                          {exResult.startingLevel}
-                        </span>
+                  {[
+                    { group: 'School-Leaver / Undergraduate', cards: [
+                      { id: 'olevel_direct', title: "O'Level", desc: 'WAEC / NECO / NABTEB · commence at ATS 1', icon: GraduationCap },
+                    ]},
+                    { group: 'OND / ND Route', cards: [
+                      { id: 'nd_accounting', title: 'ND Accounting', desc: 'Exempt ATS 1 & ATS 2 · start at ATS 3', icon: Award },
+                      { id: 'nd_banking_finance', title: 'ND Banking & Finance', desc: 'Exempt ATS 1 · start at ATS 2', icon: Award },
+                    ]},
+                    { group: 'HND / B.Sc Route', cards: [
+                      { id: 'bsc_hnd_accounting_mcati', title: 'B.Sc/HND Accounting (MCATI)', desc: 'Direct to ICAN Professional Level', icon: GraduationCap },
+                      { id: 'bsc_hnd_accounting_accredited', title: 'B.Sc/HND Accounting (Accredited)', desc: 'Start at ICAN Skills Level', icon: GraduationCap },
+                      { id: 'bsc_hnd_accounting_unaccredited', title: 'B.Sc/HND Accounting (Non-Accredited)', desc: 'Foundation — usually MA only', icon: GraduationCap },
+                      { id: 'bsc_finance_banking', title: 'B.Sc/HND Banking & Finance', desc: 'Foundation with subject exemptions', icon: GraduationCap },
+                      { id: 'bsc_economics_busadmin', title: 'B.Sc/HND Economics / Bus. Admin', desc: 'Foundation with subject exemptions', icon: GraduationCap },
+                      { id: 'bsc_non_accounting', title: 'B.Sc/HND Non-Accounting', desc: 'Foundation — all 4 papers', icon: GraduationCap },
+                    ]},
+                    { group: 'Prior Qualification', cards: [
+                      { id: 'aat_atswa', title: 'AAT Certificate Holder', desc: 'Completed ATSWA ATS 1–3 · ICAN Skills', icon: Award },
+                    ]},
+                  ].map((grp) => {
+                    const cards = grp.cards.filter((card) => exemptionRules.some((r) => r.id === card.id));
+                    if (cards.length === 0) return null;
+                    return (
+                      <div key={grp.group} className="space-y-3">
+                        <p className="text-[11px] font-bold uppercase tracking-widest text-[#667085]">
+                          {grp.group}
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                          {cards.map((card) => {
+                            const selected = exInput.qualificationKey === card.id;
+                            return (
+                              <button
+                                key={card.id}
+                                type="button"
+                                onClick={() => setExInput({ ...exInput, qualificationKey: card.id })}
+                                className={`text-left rounded-xl border p-4 transition-all ${
+                                  selected
+                                    ? 'border-[#16C784]/60 bg-[#16C784]/[0.07] shadow-glow-sm'
+                                    : 'border-white/[0.08] bg-white/[0.02] hover:border-white/[0.2]'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <span
+                                    className={`inline-flex h-9 w-9 items-center justify-center rounded-lg ${
+                                      selected ? 'bg-[#16C784] text-[#06130D]' : 'bg-[#16C784]/10 text-[#16C784]'
+                                    }`}
+                                  >
+                                    <card.icon className="h-4.5 w-4.5" />
+                                  </span>
+                                  {selected && <Check className="h-4 w-4 text-[#16C784]" />}
+                                </div>
+                                <p className="mt-3 text-sm font-bold text-white">{card.title}</p>
+                                <p className="text-[11.5px] text-[#9AA4B2] leading-snug">{card.desc}</p>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <div>
-                        <span className="text-[10.5px] uppercase tracking-wider text-[#9AA4B2] block">
-                          Estimated Time (No Carryovers)
-                        </span>
-                        <span className="font-display text-sm font-bold text-white">
-                          {exResult.estimatedDuration}
-                        </span>
-                      </div>
-                    </div>
+                    );
+                  })}
 
-                    <div>
-                      <h3 className="font-display text-base font-bold text-white">
-                        {exResult.ruleTitle}
-                      </h3>
-                      <p className="mt-1 text-xs leading-relaxed text-[#9AA4B2]">
-                        {exResult.guidance}
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <span className="text-[11px] text-[#667085]">
+                      Pick a qualification, then continue.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setExStep(2)}
+                      disabled={!exInput.qualificationKey}
+                      className="v-btn-primary text-xs disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      Continue <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 2 — refine (optional) */}
+              {exStep === 2 && (
+                <div className="space-y-6 animate-fade-up">
+                  <div className="space-y-1">
+                    <h2 className="font-display text-xl font-bold text-white">
+                      Step 2 — Refine your estimate (optional)
+                    </h2>
+                    <p className="text-xs text-[#9AA4B2]">
+                      Add a professional credential or previously-passed papers to sharpen the result. Skip straight to results if not applicable.
+                    </p>
+                  </div>
+
+                  {/* Selected qualification summary */}
+                  <div className="rounded-xl bg-[#16C784]/[0.07] border border-[#16C784]/25 p-4 flex items-center gap-3">
+                    <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#16C784] text-[#06130D] shrink-0">
+                      <GraduationCap className="h-4.5 w-4.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[#16C784]">
+                        Selected qualification
+                      </p>
+                      <p className="text-sm font-bold text-white truncate">
+                        {exemptionRules.find((r) => r.id === exInput.qualificationKey)?.label || '—'}
                       </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => setExStep(1)}
+                      className="ml-auto inline-flex items-center gap-1 text-xs font-semibold text-[#9AA4B2] hover:text-white transition-colors shrink-0"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" /> Change
+                    </button>
+                  </div>
 
-                    {exResult.isAtswaRoute ? (
-                      <div className="rounded-xl bg-[#0B0E11] border border-[#16C784]/25 p-4 space-y-2 text-xs">
-                        <p className="font-bold text-[#16C784]">ATSWA Entry Pathway</p>
-                        <p className="text-[#D5DBE3]">
-                          {exResult.atswaExemptedLevels.length > 0
-                            ? `Potential ATSWA Exemptions: ${exResult.atswaExemptedLevels.join(', ')}. Complete remaining ATSWA level(s) to earn your AAT certificate, then advance to ICAN Skills & Professional.`
-                            : 'Commence at ATS 1 → ATS 2 → ATS 3 to earn your AAT certificate, then advance directly to ICAN Skills & Professional.'}
-                        </p>
-                        <Link
-                          to="/programmes/atswa"
-                          className="inline-flex items-center gap-1 font-semibold text-[#16C784] hover:underline pt-1"
-                        >
-                          Go to ATSWA Programme Page <ArrowRight className="h-3.5 w-3.5" />
+                  {/* Professional credential */}
+                  <div>
+                    <span className="v-label">Professional credential (optional)</span>
+                    <div className="flex flex-wrap gap-1.5 mt-1">
+                      {[
+                        { v: 'NONE', label: 'None' },
+                        { v: 'ACCA_AFFILIATE_MEMBER', label: 'ACCA' },
+                        { v: 'CITN_ACTI', label: 'CITN (ACTI)' },
+                        { v: 'CIMA_ACMA', label: 'CIMA' },
+                      ].map((opt) => {
+                        const active = exInput.professionalQualification === opt.v;
+                        return (
+                          <button
+                            key={opt.v}
+                            type="button"
+                            onClick={() => setExInput({ ...exInput, professionalQualification: opt.v })}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                              active
+                                ? 'bg-[#16C784] text-[#06130D] border-[#16C784]'
+                                : 'bg-[#0B0E11] text-[#9AA4B2] border-white/[0.08] hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Graduation year + supporting note */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="v-label" htmlFor="ex-year">Graduation year (if applicable)</label>
+                      <input
+                        id="ex-year"
+                        type="number"
+                        min="1980"
+                        max="2032"
+                        value={exInput.graduationYear}
+                        onChange={(e) => setExInput({ ...exInput, graduationYear: e.target.value })}
+                        className="v-input"
+                      />
+                    </div>
+                    <div>
+                      <label className="v-label" htmlFor="ex-docs">Supporting documents (optional)</label>
+                      <input
+                        id="ex-docs"
+                        type="text"
+                        value={exInput.supportingDocNote}
+                        onChange={(e) => setExInput({ ...exInput, supportingDocNote: e.target.value })}
+                        placeholder="e.g. transcript, ND/AAT/BSc certificate, NYSC discharge"
+                        className="v-input"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Prior passed papers */}
+                  <div>
+                    <span className="v-label">Previously-passed ICAN papers (optional)</span>
+                    <div className="flex flex-wrap gap-1.5 mt-1">
+                      {allIcanCourses.map((c) => {
+                        const active = exInput.priorPassedCodes.includes(c.code);
+                        return (
+                          <button
+                            key={c.code}
+                            type="button"
+                            onClick={() => togglePriorPaper(c.code)}
+                            className={`rounded-lg px-2.5 py-1 text-xs font-display font-semibold border transition-colors ${
+                              active
+                                ? 'bg-[#16C784] text-[#06130D] border-[#16C784]'
+                                : 'bg-[#0B0E11] text-[#9AA4B2] border-white/[0.08] hover:text-white'
+                            }`}
+                          >
+                            {c.code}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setExStep(1)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#9AA4B2] hover:text-white transition-colors"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" /> Back
+                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={showExemptionResults}
+                        className="v-btn-secondary text-xs"
+                      >
+                        Skip to results
+                      </button>
+                      <button
+                        type="button"
+                        onClick={showExemptionResults}
+                        className="v-btn-primary text-xs"
+                      >
+                        <Scale className="h-3.5 w-3.5" /> See My Exemptions
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 3 — results */}
+              {exStep === 3 && exResult && (
+                <div className="space-y-5 animate-fade-up">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#16C784]/15 text-[#16C784]">
+                        <FileCheck2 className="h-4 w-4" />
+                      </span>
+                      <h2 className="font-display text-xl font-bold text-white">
+                        Your Exemption &amp; Starting-Level Result
+                      </h2>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={restartExemption}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.05] border border-white/[0.1] px-3 py-2 text-xs font-semibold text-[#C2C9D4] hover:text-white transition-colors"
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" /> Restart
+                      </button>
+                      {exResult.isAtswaRoute ? (
+                        <Link to="/programmes/atswa" className="v-btn-primary text-xs">
+                          Go to ATSWA <ArrowRight className="h-3.5 w-3.5" />
                         </Link>
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div className="rounded-xl bg-[#0B0E11] border border-[#16C784]/25 p-4 space-y-2.5">
-                          <p className="text-xs font-bold text-[#16C784]">
-                            Potential Exemptions ({exResult.potentialExemptions.length})
-                          </p>
-                          {exResult.potentialExemptions.length === 0 ? (
-                            <p className="text-xs text-[#9AA4B2]">
-                              No standard automatic exemptions; commence from Foundation Level (all 4 courses).
-                            </p>
-                          ) : (
-                            <ul className="space-y-1 text-xs text-[#D5DBE3]">
-                              {exResult.potentialExemptions.map((c) => (
-                                <li key={c.code} className="flex items-center justify-between gap-2">
-                                  <span className="truncate">{c.title}</span>
-                                  <span className="text-[#16C784] font-display font-semibold shrink-0">
-                                    {c.code}
-                                  </span>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
+                      ) : (
+                        <Link to="/programmes/ican" className="v-btn-primary text-xs">
+                          Go to ICAN <ArrowRight className="h-3.5 w-3.5" />
+                        </Link>
+                      )}
+                    </div>
+                  </div>
 
-                        <div className="rounded-xl bg-[#0B0E11] border border-white/[0.08] p-4 space-y-2.5">
-                          <p className="text-xs font-bold text-white">
-                            Remaining Papers to Write ({exResult.remainingCourses.length})
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Badge variant="green">Exemption &amp; Entry Output</Badge>
+                    <span className="text-xs text-[#9AA4B2]">
+                      Qualification: {exemptionRules.find((r) => r.id === exInput.qualificationKey)?.label || '—'}
+                    </span>
+                  </div>
+
+                  {/* Recommended Starting Level & Completion Estimate */}
+                  <div className="rounded-2xl bg-[#16C784]/10 border border-[#16C784]/35 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <span className="text-[10.5px] uppercase tracking-wider text-[#9AA4B2] block">
+                        Recommended Starting Stage
+                      </span>
+                      <span className="font-display text-sm font-bold text-[#16C784]">
+                        {exResult.startingLevel}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10.5px] uppercase tracking-wider text-[#9AA4B2] block">
+                        Estimated Time (No Carryovers)
+                      </span>
+                      <span className="font-display text-sm font-bold text-white">
+                        {exResult.estimatedDuration}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className="font-display text-base font-bold text-white">
+                      {exResult.ruleTitle}
+                    </h3>
+                    <p className="mt-1 text-xs leading-relaxed text-[#9AA4B2]">
+                      {exResult.guidance}
+                    </p>
+                  </div>
+
+                  {exResult.isAtswaRoute ? (
+                    <div className="rounded-xl bg-[#0B0E11] border border-[#16C784]/25 p-4 space-y-2 text-xs">
+                      <p className="font-bold text-[#16C784]">ATSWA Entry Pathway</p>
+                      <p className="text-[#D5DBE3]">
+                        {exResult.atswaExemptedLevels.length > 0
+                          ? `Potential ATSWA Exemptions: ${exResult.atswaExemptedLevels.join(', ')}. Complete remaining ATSWA level(s) to earn your AAT certificate, then advance to ICAN Skills & Professional.`
+                          : 'Commence at ATS 1 → ATS 2 → ATS 3 to earn your AAT certificate, then advance directly to ICAN Skills & Professional.'}
+                      </p>
+                      <Link
+                        to="/programmes/atswa"
+                        className="inline-flex items-center gap-1 font-semibold text-[#16C784] hover:underline pt-1"
+                      >
+                        Go to ATSWA Programme Page <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="rounded-xl bg-[#0B0E11] border border-[#16C784]/25 p-4 space-y-2.5">
+                        <p className="text-xs font-bold text-[#16C784]">
+                          Potential Exemptions ({exResult.potentialExemptions.length})
+                        </p>
+                        {exResult.potentialExemptions.length === 0 ? (
+                          <p className="text-xs text-[#9AA4B2]">
+                            No standard automatic exemptions; commence from Foundation Level (all 4 courses).
                           </p>
-                          <ul className="space-y-1 text-xs text-[#9AA4B2]">
-                            {exResult.remainingCourses.map((c) => (
+                        ) : (
+                          <ul className="space-y-1 text-xs text-[#D5DBE3]">
+                            {exResult.potentialExemptions.map((c) => (
                               <li key={c.code} className="flex items-center justify-between gap-2">
-                                <span className="text-[#D5DBE3] truncate">{c.title}</span>
-                                <span className="text-[10.5px] text-[#9AA4B2] shrink-0">{c.level}</span>
+                                <span className="truncate">{c.title}</span>
+                                <span className="text-[#16C784] font-display font-semibold shrink-0">
+                                  {c.code}
+                                </span>
                               </li>
                             ))}
                           </ul>
-                        </div>
+                        )}
                       </div>
-                    )}
 
-                    <div className="space-y-2">
-                      <p className="text-xs font-bold text-white">Relevant Conditions:</p>
-                      <ul className="space-y-1.5 text-xs text-[#9AA4B2]">
-                        {exResult.conditions.map((cond) => (
-                          <li key={cond} className="flex items-start gap-2">
-                            <CheckCircle2 className="h-3.5 w-3.5 text-[#16C784] shrink-0 mt-0.5" />
-                            <span>{cond}</span>
-                          </li>
-                        ))}
-                      </ul>
+                      <div className="rounded-xl bg-[#0B0E11] border border-white/[0.08] p-4 space-y-2.5">
+                        <p className="text-xs font-bold text-white">
+                          Remaining Papers to Write ({exResult.remainingCourses.length})
+                        </p>
+                        <ul className="space-y-1 text-xs text-[#9AA4B2]">
+                          {exResult.remainingCourses.map((c) => (
+                            <li key={c.code} className="flex items-center justify-between gap-2">
+                              <span className="text-[#D5DBE3] truncate">{c.title}</span>
+                              <span className="text-[10.5px] text-[#9AA4B2] shrink-0">{c.level}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     </div>
+                  )}
 
-                    <div className="space-y-2">
-                      <p className="text-xs font-bold text-white">Recommended Next Steps:</p>
-                      <ol className="space-y-1.5 text-xs text-[#9AA4B2] list-decimal list-inside">
-                        {exResult.nextSteps.map((st) => (
-                          <li key={st}>{st}</li>
-                        ))}
-                      </ol>
-                    </div>
-
-                    <div className="rounded-xl bg-[#EA3943]/10 border border-[#EA3943]/30 p-3.5 flex items-start gap-2.5 text-xs text-[#F4F6F9]">
-                      <AlertTriangle className="h-4 w-4 text-[#EA3943] shrink-0 mt-0.5" />
-                      <p>{exResult.disclaimer}</p>
-                    </div>
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold text-white">Relevant Conditions:</p>
+                    <ul className="space-y-1.5 text-xs text-[#9AA4B2]">
+                      {exResult.conditions.map((cond) => (
+                        <li key={cond} className="flex items-start gap-2">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-[#16C784] shrink-0 mt-0.5" />
+                          <span>{cond}</span>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
-                )}
-              </div>
+
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold text-white">Recommended Next Steps:</p>
+                    <ol className="space-y-1.5 text-xs text-[#9AA4B2] list-decimal list-inside">
+                      {exResult.nextSteps.map((st) => (
+                        <li key={st}>{st}</li>
+                      ))}
+                    </ol>
+                  </div>
+
+                  <div className="rounded-xl bg-[#EA3943]/10 border border-[#EA3943]/30 p-3.5 flex items-start gap-2.5 text-xs text-[#F4F6F9]">
+                    <AlertTriangle className="h-4 w-4 text-[#EA3943] shrink-0 mt-0.5" />
+                    <p>{exResult.disclaimer}</p>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -1070,6 +1223,14 @@ export default function IcanPage() {
           </div>
         </section>
       )}
+
+      <TasterDrawer
+        open={tasterOpen}
+        onClose={() => setTasterOpen(false)}
+        programme="ICAN"
+        level={activeLevel}
+        session={activeDiet}
+      />
     </div>
   );
 }
