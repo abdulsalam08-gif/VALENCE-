@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../context/PlatformContext';
 import {
   fetchConversations, fetchConversationMessages, fetchConversationMembers,
   sendMessage, markConversationRead, leaveConversation, toggleConversationMute,

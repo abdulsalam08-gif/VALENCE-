@@ -1,0 +1,318 @@
+
+CREATE OR REPLACE FUNCTION public.submit_advertising_enquiry(p_campaign_id uuid, p_message text DEFAULT ''::text, p_contact_mode text DEFAULT 'enquiry'::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_profile_id uuid; v_campaign record; v_enquiry_id uuid; BEGIN SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1; IF v_profile_id IS NULL THEN RETURN jsonb_build_object('error', 'Profile not found for this account.'); END IF; SELECT * INTO v_campaign FROM public.advertising_campaigns WHERE id = p_campaign_id; IF NOT FOUND THEN RETURN jsonb_build_object('error', 'Campaign not found.'); END IF; IF v_campaign.status <> 'active' THEN RETURN jsonb_build_object('error', 'This campaign is not active.'); END IF; IF p_contact_mode NOT IN ('enquiry','purchase') THEN RETURN jsonb_build_object('error', 'Invalid contact mode.'); END IF; INSERT INTO public.advertising_enquiries (campaign_id, advertiser_id, student_profile_id, message, contact_mode, status, created_at, updated_at) VALUES (p_campaign_id, v_campaign.advertiser_id, v_profile_id, p_message, p_contact_mode, 'new', now(), now()) RETURNING id INTO v_enquiry_id; UPDATE public.advertisers SET enquiry_count = COALESCE(enquiry_count,0) + 1, updated_at = now() WHERE id = v_campaign.advertiser_id; RETURN jsonb_build_object('status','ok','enquiry_id',v_enquiry_id,'message','Enquiry sent to advertiser'); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+-- ============================================================================
+-- SECTION 15: CPD / WEBINAR FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.manage_cpd_webinar(p_webinar_id uuid DEFAULT NULL::uuid, p_title text DEFAULT NULL::text, p_description text DEFAULT NULL::text, p_webinar_type text DEFAULT NULL::text, p_start_time timestamp with time zone DEFAULT NULL::timestamp with time zone, p_end_time timestamp with time zone DEFAULT NULL::timestamp with time zone, p_meeting_link text DEFAULT NULL::text, p_capacity integer DEFAULT NULL::integer, p_cpd_hours numeric DEFAULT NULL::numeric, p_status text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_id uuid; BEGIN IF NOT is_admin_user() THEN RETURN jsonb_build_object('error', 'Admins only'); END IF; IF p_webinar_id IS NOT NULL THEN UPDATE public.cpd_webinars SET title = COALESCE(p_title, title), description = COALESCE(p_description, description), webinar_type = COALESCE(p_webinar_type, webinar_type), start_time = COALESCE(p_start_time, start_time), end_time = COALESCE(p_end_time, end_time), meeting_link = COALESCE(p_meeting_link, meeting_link), capacity = COALESCE(p_capacity, capacity), cpd_hours = COALESCE(p_cpd_hours, cpd_hours), status = COALESCE(p_status, status) WHERE id = p_webinar_id; v_id := p_webinar_id; ELSE INSERT INTO public.cpd_webinars (title, description, webinar_type, start_time, end_time, meeting_link, capacity, cpd_hours, status) VALUES (p_title, p_description, COALESCE(p_webinar_type, 'CPE'), p_start_time, p_end_time, p_meeting_link, COALESCE(p_capacity, 50), COALESCE(p_cpd_hours, 1.0), COALESCE(p_status, 'draft')) RETURNING id INTO v_id; END IF; RETURN jsonb_build_object('status', 'ok', 'webinar_id', v_id, 'message', 'Webinar saved'); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.register_cpd_webinar(p_webinar_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_profile uuid; v_count int; BEGIN SELECT id INTO v_profile FROM public.profiles WHERE user_id = auth.uid() LIMIT 1; IF v_profile IS NULL THEN RETURN jsonb_build_object('error', 'No profile found for this account'); END IF; IF NOT EXISTS (SELECT 1 FROM public.cpd_webinars WHERE id = p_webinar_id AND status = 'published') THEN RETURN jsonb_build_object('error', 'Webinar not found or not open for registration'); END IF; IF EXISTS (SELECT 1 FROM public.cpd_webinar_registrations WHERE webinar_id = p_webinar_id AND profile_id = v_profile) THEN RETURN jsonb_build_object('error', 'You are already registered for this webinar'); END IF; SELECT count(*) INTO v_count FROM public.cpd_webinar_registrations WHERE webinar_id = p_webinar_id; IF v_count >= (SELECT capacity FROM public.cpd_webinars WHERE id = p_webinar_id) THEN RETURN jsonb_build_object('error', 'Webinar is full'); END IF; INSERT INTO public.cpd_webinar_registrations (webinar_id, profile_id) VALUES (p_webinar_id, v_profile); RETURN jsonb_build_object('status', 'ok', 'message', 'Registered for webinar'); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.mark_cpd_attendance(p_webinar_id uuid, p_profile_id uuid, p_attended boolean)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_hours numeric; BEGIN IF NOT is_admin_user() THEN RETURN jsonb_build_object('error', 'Admins only'); END IF; SELECT cpd_hours INTO v_hours FROM public.cpd_webinars WHERE id = p_webinar_id; IF v_hours IS NULL THEN RETURN jsonb_build_object('error', 'Webinar not found'); END IF; IF NOT EXISTS (SELECT 1 FROM public.cpd_webinar_registrations WHERE webinar_id = p_webinar_id AND profile_id = p_profile_id) THEN RETURN jsonb_build_object('error', 'No registration found for this attendee'); END IF; UPDATE public.cpd_webinar_registrations SET status = CASE WHEN p_attended THEN 'attended' ELSE 'registered' END, attended_at = CASE WHEN p_attended THEN COALESCE(attended_at, now()) ELSE NULL END, updated_at = now() WHERE webinar_id = p_webinar_id AND profile_id = p_profile_id; IF p_attended AND NOT EXISTS (SELECT 1 FROM public.cpd_webinar_registrations WHERE webinar_id = p_webinar_id AND profile_id = p_profile_id AND certificate_number IS NOT NULL) THEN UPDATE public.cpd_webinar_registrations SET status = 'certified', certificate_number = 'CPD-' || extract(year from now())::int || '-' || split_part(p_webinar_id::text, '-', 1), certificate_url = NULL, cpd_hours_awarded = v_hours, updated_at = now() WHERE webinar_id = p_webinar_id AND profile_id = p_profile_id; END IF; RETURN jsonb_build_object('status', 'ok', 'message', 'Attendance recorded'); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+-- ============================================================================
+-- SECTION 16: EVENT FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.register_for_event(p_event_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_reg uuid;
+  v_event record;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  SELECT * INTO v_event FROM public.professional_events WHERE id = p_event_id;
+  IF v_event IS NULL THEN
+    RETURN jsonb_build_object('error', 'Event not found.');
+  END IF;
+  IF v_event.status <> 'open' THEN
+    RETURN jsonb_build_object('error', 'This event is not open for registration.');
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.event_registrations WHERE event_id = p_event_id AND profile_id = v_profile_id) THEN
+    RETURN jsonb_build_object('status', 'ok', 'registered', false, 'message', 'You are already registered for this event.');
+  END IF;
+  INSERT INTO public.event_registrations (event_id, profile_id, status)
+  VALUES (p_event_id, v_profile_id, 'registered')
+  RETURNING id INTO v_reg;
+  RETURN jsonb_build_object('status', 'ok', 'registered', true, 'event_id', p_event_id, 'registration_id', v_reg);
+END;
+$function$;
+
+-- ============================================================================
+-- SECTION 17: FETCH / READ FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.fetch_active_ad_campaigns_public()
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  RETURN COALESCE(
+    (
+      SELECT jsonb_agg(
+        jsonb_build_object(
+          'id', c.id,
+          'campaign_name', c.campaign_name,
+          'advertiser_id', c.advertiser_id,
+          'centre_name', a.centre_name,
+          'category', c.category,
+          'softcopy_url', c.softcopy_url,
+          'copy_text', c.copy_text,
+          'contact_link', c.contact_link,
+          'banner_url', c.banner_url,
+          'target_audiences', COALESCE(c.target_audiences, ARRAY[]::text[]),
+          'programmes_offered', COALESCE(a.programmes_offered, ARRAY[]::text[]),
+          'isbn_or_publisher', a.isbn_or_publisher,
+          'business_description', a.business_description,
+          'areas_of_specialisation', COALESCE(a.areas_of_specialisation, ARRAY[]::text[]),
+          'start_date', c.start_date,
+          'end_date', c.end_date,
+          'created_at', c.created_at
+        )
+        ORDER BY c.created_at DESC
+      )
+      FROM public.advertising_campaigns c
+      JOIN public.advertisers a ON a.id = c.advertiser_id
+      WHERE c.status = 'active'
+        AND a.verification_status = 'verified'
+        AND (c.end_date IS NULL OR c.end_date >= now())
+    ),
+    '[]'::jsonb
+  );
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fetch_advertiser_directory(p_category text DEFAULT NULL::text, p_limit integer DEFAULT 50, p_offset integer DEFAULT 0)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_rows jsonb; BEGIN SELECT jsonb_agg(jsonb_build_object('id', a.id, 'centre_name', a.centre_name, 'category', a.category, 'address', a.address, 'website', a.website, 'credentials', a.credentials, 'isbn_or_publisher', a.isbn_or_publisher, 'areas_of_specialisation', a.areas_of_specialisation, 'programmes_offered', a.programmes_offered, 'business_description', a.business_description, 'verification_status', a.verification_status, 'total_impressions', a.total_impressions, 'total_clicks', a.total_clicks, 'enquiry_count', a.enquiry_count, 'display_name', p.display_name, 'profile_photo_url', p.profile_photo_url) ORDER BY a.total_impressions DESC, a.created_at DESC) INTO v_rows FROM (SELECT a.*, pr.display_name, pr.profile_photo_url FROM public.advertisers a JOIN public.profiles pr ON pr.id = a.profile_id WHERE a.verification_status = 'verified' AND (p_category IS NULL OR a.category = p_category) ORDER BY a.total_impressions DESC, a.created_at DESC LIMIT p_limit OFFSET p_offset) a JOIN public.profiles p ON p.id = a.profile_id; RETURN v_rows; EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.fetch_advertising_analytics(p_advertiser_id uuid DEFAULT NULL::uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_profile_id uuid; v_rows jsonb; v_total_impressions int; v_total_clicks int; v_total_enquiries int; BEGIN IF p_advertiser_id IS NOT NULL THEN SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1; IF v_profile_id IS NULL THEN RETURN jsonb_build_object('error', 'Profile not found for this account.'); END IF; IF p_advertiser_id IS DISTINCT FROM (SELECT id FROM public.advertisers WHERE profile_id = v_profile_id LIMIT 1) AND NOT is_admin_user() THEN RETURN jsonb_build_object('error', 'Access denied.'); END IF; END IF; SELECT jsonb_agg(jsonb_build_object('id', c.id, 'campaign_name', c.campaign_name, 'category', c.category, 'status', c.status, 'weeks', c.weeks, 'placement_count', c.placement_count, 'total_amount_ngn', c.total_amount_ngn, 'impressions', COALESCE(im.impressions,0), 'clicks', COALESCE(cl.clicks,0), 'ctr', CASE WHEN COALESCE(im.impressions,0) > 0 THEN round((COALESCE(cl.clicks,0)::numeric / im.impressions) * 100, 2) ELSE 0 END, 'enquiries', (SELECT count(*) FROM public.advertising_enquiries e WHERE e.campaign_id = c.id), 'start_date', c.start_date, 'end_date', c.end_date) ORDER BY c.created_at DESC) INTO v_rows FROM public.advertising_campaigns c LEFT JOIN (SELECT campaign_id, sum(impression_count) AS impressions FROM public.advertising_impressions GROUP BY campaign_id) im ON im.campaign_id = c.id LEFT JOIN (SELECT campaign_id, sum(click_count) AS clicks FROM public.advertising_clicks GROUP BY campaign_id) cl ON cl.campaign_id = c.id WHERE (p_advertiser_id IS NULL OR c.advertiser_id = p_advertiser_id); SELECT COALESCE((SELECT sum(impression_count) FROM public.advertising_impressions i WHERE (p_advertiser_id IS NULL OR i.campaign_id IN (SELECT id FROM public.advertising_campaigns WHERE advertiser_id = p_advertiser_id))),0), COALESCE((SELECT sum(click_count) FROM public.advertising_clicks c WHERE (p_advertiser_id IS NULL OR c.campaign_id IN (SELECT id FROM public.advertising_campaigns WHERE advertiser_id = p_advertiser_id))),0), (SELECT count(*) FROM public.advertising_enquiries e WHERE e.advertiser_id = COALESCE(p_advertiser_id, (SELECT id FROM public.advertisers WHERE profile_id = v_profile_id LIMIT 1))) INTO v_total_impressions, v_total_clicks, v_total_enquiries; RETURN jsonb_build_object('campaigns', coalesce(v_rows,'[]'::jsonb), 'totals', jsonb_build_object('impressions', v_total_impressions, 'clicks', v_total_clicks, 'ctr', CASE WHEN v_total_impressions > 0 THEN round((v_total_clicks::numeric / v_total_impressions) * 100, 2) ELSE 0 END, 'enquiries', v_total_enquiries)); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.fetch_advertising_campaigns(p_status text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ BEGIN IF NOT is_admin_user() THEN RETURN jsonb_build_object('error', 'Admins only'); END IF; RETURN (SELECT jsonb_agg(jsonb_build_object('id', c.id, 'campaign_name', c.campaign_name, 'advertiser_id', c.advertiser_id, 'centre_name', a.centre_name, 'category', c.category, 'weeks', c.weeks, 'placement_count', c.placement_count, 'total_amount_ngn', c.total_amount_ngn, 'status', c.status, 'paystack_reference', c.paystack_reference, 'payment_verified_at', c.payment_verified_at, 'start_date', c.start_date, 'end_date', c.end_date, 'created_at', c.created_at) ORDER BY c.created_at DESC) FROM public.advertising_campaigns c JOIN public.advertisers a ON a.id = c.advertiser_id WHERE (p_status IS NULL OR c.status = p_status)); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.fetch_advertising_enquiries(p_campaign_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_profile_id uuid; v_advertiser_id uuid; BEGIN SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1; IF v_profile_id IS NULL THEN RETURN jsonb_build_object('error', 'Profile not found for this account.'); END IF; SELECT advertiser_id INTO v_advertiser_id FROM public.advertising_campaigns WHERE id = p_campaign_id; IF NOT FOUND THEN RETURN jsonb_build_object('error', 'Campaign not found.'); END IF; IF v_advertiser_id IS DISTINCT FROM (SELECT id FROM public.advertisers WHERE profile_id = v_profile_id LIMIT 1) AND NOT is_admin_user() THEN RETURN jsonb_build_object('error', 'Access denied.'); END IF; RETURN (SELECT jsonb_agg(jsonb_build_object('id', e.id, 'campaign_id', e.campaign_id, 'student_profile_id', e.student_profile_id, 'display_name', p.display_name, 'message', e.message, 'contact_mode', e.contact_mode, 'status', e.status, 'created_at', e.created_at) ORDER BY e.created_at DESC) FROM public.advertising_enquiries e LEFT JOIN public.profiles p ON p.id = e.student_profile_id WHERE e.campaign_id = p_campaign_id); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.fetch_advertising_packages()
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ BEGIN RETURN (SELECT jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'price_ngn', p.price_ngn, 'duration_days', p.duration_days, 'placements', p.placements, 'banner_sizes', p.banner_sizes, 'target_audiences', p.target_audiences, 'campaign_limits', p.campaign_limits, 'promotional_offers', p.promotional_offers) ORDER BY p.price_ngn ASC) FROM public.advertising_packages p); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.fetch_advertising_placements()
+ RETURNS jsonb
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ SELECT jsonb_build_array( jsonb_build_object('id','home-banner','label','Homepage Promotional Banner','location','Home page top banner'), jsonb_build_object('id','store-spotlight','label','Study Materials & Bookstore Spotlight','location','Store spotlight'), jsonb_build_object('id','ican-sponsored','label','Sponsored ICAN Programme Placement','location','ICAN programme pages'), jsonb_build_object('id','atswa-sponsored','label','Sponsored ATSWA Programme Placement','location','ATSWA programme pages'), jsonb_build_object('id','student-dash','label','Student Dashboard Placement','location','Student dashboard'), jsonb_build_object('id','connect-post','label','Sponsored VALENCE CONNECT Post','location','Community feed'), jsonb_build_object('id','featured-dir','label','Featured Directory Card','location','Verified Partner Directory'), jsonb_build_object('id','learn-slot','label','Learning & Syllabus Section Placement','location','Learning / syllabus pages'), jsonb_build_object('id','book-launch','label','New Textbook Launch / Physical Workshop Card','location','Textbook & workshop cards') ); $function$;
+
+CREATE OR REPLACE FUNCTION public.fetch_advertiser_verification_queue(p_status text DEFAULT 'pending'::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ BEGIN IF NOT is_admin_user() THEN RETURN jsonb_build_object('error', 'Admins only'); END IF; RETURN (SELECT jsonb_agg(jsonb_build_object('id', v.id, 'advertiser_id', v.advertiser_id, 'centre_name', a.centre_name, 'category', a.category, 'status', v.status, 'notes', v.notes, 'verified_at', v.verified_at, 'verified_by', v.verified_by, 'created_at', v.created_at, 'isbn_or_publisher', a.isbn_or_publisher, 'address', a.address) ORDER BY v.created_at DESC) FROM public.advertiser_verifications v JOIN public.advertisers a ON a.id = v.advertiser_id WHERE v.status = p_status); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.fetch_all_opportunities(p_limit integer DEFAULT 100, p_offset integer DEFAULT 0)
+ RETURNS jsonb
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  SELECT jsonb_agg(s.data ORDER BY s.sort_key DESC NULLS LAST)
+  FROM (
+    SELECT jsonb_build_object(
+      'id', o.id, 'title', o.title, 'organisation', o.organisation, 'category', o.category,
+      'description', o.description, 'eligibility', o.eligibility, 'deadline', o.deadline,
+      'application_link', o.application_link, 'supporting_documents', o.supporting_documents,
+      'flyer_url', o.flyer_url, 'amount_ngn', o.amount_ngn, 'location', o.location,
+      'status', o.status, 'published_at', o.published_at, 'created_at', o.created_at
+    ) AS data, o.created_at AS sort_key
+    FROM public.opportunities o
+    ORDER BY o.created_at DESC
+    LIMIT p_limit OFFSET p_offset
+  ) s;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fetch_all_platform_settings()
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ BEGIN IF NOT is_admin_user() THEN RETURN jsonb_build_object('error', 'Admins only'); END IF; RETURN (SELECT jsonb_agg(jsonb_build_object('id', s.id, 'setting_key', s.setting_key, 'setting_value', s.setting_value, 'description', s.description, 'created_at', s.created_at, 'updated_at', s.updated_at)) FROM public.platform_settings s); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+-- ============================================================================
+-- SECTION 18: UTILITY FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.generate_ticket_ref(p_prefix text DEFAULT 'TKT'::text)
+ RETURNS text
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  RETURN 'VAL-' || upper(regexp_replace(p_prefix, '[^A-Za-z0-9]', '', 'g')) || '-' ||
+         upper(substr(md5(random()::text || clock_timestamp()::text || p_prefix), 1, 8));
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_turn_credentials()
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_url text;
+  v_user text;
+  v_cred text;
+BEGIN
+  SELECT value INTO v_url FROM public.app_secrets WHERE name = 'turn_server_url';
+  SELECT value INTO v_user FROM public.app_secrets WHERE name = 'turn_username';
+  SELECT value INTO v_cred FROM public.app_secrets WHERE name = 'turn_credential';
+  IF v_url IS NULL THEN
+    RETURN jsonb_build_object('turn_server_url', NULL, 'turn_username', NULL, 'turn_credential', NULL, 'configured', false);
+  END IF;
+  RETURN jsonb_build_object('turn_server_url', v_url, 'turn_username', v_user, 'turn_credential', v_cred, 'configured', true);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.withdraw_registration(p_registration_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  UPDATE public.competition_registrations SET status = 'withdrawn' WHERE id = p_registration_id;
+  RETURN jsonb_build_object('status', 'ok', 'message', 'Registration withdrawn');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.request_mentorship(p_mentor_profile_id uuid, p_message text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_mentor uuid;
+  v_req uuid;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  SELECT id INTO v_mentor FROM public.mentorship_profiles WHERE profile_id = p_mentor_profile_id AND status = 'active';
+  IF v_mentor IS NULL THEN
+    RETURN jsonb_build_object('error', 'Mentor not found or not active.');
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.mentorship_requests WHERE mentor_profile_id = v_mentor AND mentee_profile_id = v_profile_id) THEN
+    RETURN jsonb_build_object('error', 'You have already requested this mentor.');
+  END IF;
+  INSERT INTO public.mentorship_requests (mentor_profile_id, mentee_profile_id, message, status)
+  VALUES (v_mentor, v_profile_id, p_message, 'pending')
+  RETURNING id INTO v_req;
+  RETURN jsonb_build_object('status', 'ok', 'request_id', v_req, 'message', 'Mentorship request submitted');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.review_professional_credential(p_credential_id uuid, p_approved boolean)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ BEGIN IF NOT is_admin_user() THEN RETURN jsonb_build_object('error', 'Admins only'); END IF; UPDATE public.professional_credentials SET verification_status = CASE WHEN p_approved THEN 'verified' ELSE 'rejected' END, verified_by = auth.uid(), verified_at = now(), updated_at = now() WHERE id = p_credential_id; RETURN jsonb_build_object('status', 'ok', 'credential_id', p_credential_id, 'decision', CASE WHEN p_approved THEN 'verified' ELSE 'rejected' END); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.review_professional_verification(p_verification_id uuid, p_approved boolean, p_notes text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ BEGIN IF NOT is_admin_user() THEN RETURN jsonb_build_object('error', 'Admins only'); END IF; UPDATE public.professional_verifications SET status = CASE WHEN p_approved THEN 'approved' ELSE 'rejected' END, reviewed_by = (SELECT id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1), updated_at = now() WHERE id = p_verification_id; IF p_approved THEN UPDATE public.professional_profiles SET verification_status = 'verified', updated_at = now() WHERE profile_id = (SELECT profile_id FROM public.professional_verifications WHERE id = p_verification_id); ELSE UPDATE public.professional_profiles SET verification_status = 'rejected', updated_at = now() WHERE profile_id = (SELECT profile_id FROM public.professional_verifications WHERE id = p_verification_id); END IF; RETURN jsonb_build_object('status', 'ok', 'verification_id', p_verification_id, 'decision', CASE WHEN p_approved THEN 'approved' ELSE 'rejected' END); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.review_appeal(p_appeal_id uuid, p_decision text, p_decision_notes text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  IF NOT is_admin_user() THEN
+    RETURN jsonb_build_object('error', 'Admins only');
+  END IF;
+  IF p_decision NOT IN ('approved', 'rejected') THEN
+    RETURN jsonb_build_object('error', 'Decision must be approved or rejected');
+  END IF;
+  UPDATE public.competition_appeals
+  SET status = p_decision, reviewed_by = auth.uid(),
+      reviewed_at = now(), decision_notes = p_decision_notes
+  WHERE id = p_appeal_id;
+  IF p_decision = 'approved' THEN
+    UPDATE public.competition_results SET status = 'approved', approved_at = COALESCE(approved_at, now()) WHERE id = (SELECT result_id FROM public.competition_appeals WHERE id = p_appeal_id);
+  END IF;
+  RETURN jsonb_build_object('status', 'ok', 'appeal_id', p_appeal_id, 'decision', p_decision, 'message', 'Appeal reviewed');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+-- ============================================================================
+-- END OF FUNCTIONS SNAPSHOT
+-- 227 total public functions on live DB (177 app + 50 extension/system).
+-- Bodies captured via pg_get_functiondef in alphabetical sub-batches.
+-- ============================================================================

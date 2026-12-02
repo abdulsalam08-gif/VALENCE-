@@ -154,10 +154,25 @@ export async function fetchMyAdCampaigns() {
   return Array.isArray(data) ? data : [];
 }
 
-/** Admin/public: campaigns by status (e.g. 'active'). */
+/** Admin/public: campaigns by status (e.g. 'active'). Admin-only RPC. */
 export async function fetchAdCampaigns(status = null) {
   const data = await rpc('fetch_advertising_campaigns', { p_status: status || null });
   return Array.isArray(data) ? data : [];
+}
+
+/**
+ * Public read of ACTIVE campaigns from VERIFIED advertisers, including each
+ * author's soft-copy download link (softcopy_url) and programmes_offered.
+ * SECURITY DEFINER — students use this to see soft-copy download links on the
+ * Partners Directory and the per-body (CIBN/CITN/CIPM/ACCA) Soft-Copy section.
+ */
+export async function fetchActiveAdCampaignsPublic() {
+  try {
+    const data = await rpc('fetch_active_ad_campaigns_public');
+    return Array.isArray(data) ? data : [];
+  } catch (err) {
+    return [];
+  }
 }
 
 /** Ask the server to issue a Paystack payment reference for a pending campaign. */

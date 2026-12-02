@@ -12,14 +12,13 @@ import {
   ArrowRight,
   Phone,
 } from 'lucide-react';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, usePublicData } from '../context/PlatformContext';
 import { useToast } from '../context/ToastContext';
 import Badge from '../components/ui/Badge';
 
 export default function ContactPage() {
   const { submitInAppTicket } = useAuth();
   const { settings, faqs, candidateFaqs } = usePublicData();
-  const { openWhatsAppModal } = useUi();
   const toast = useToast();
   const [faqTab, setFaqTab] = useState('candidate');
   const [openFaq, setOpenFaq] = useState(0);
@@ -68,20 +67,19 @@ export default function ContactPage() {
               <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#16C784]/15 text-[#16C784]">
                 <MessageCircle className="h-5 w-5" />
               </div>
-              <h2 className="font-display text-lg font-bold text-white">WhatsApp Support & Enquiries</h2>
+              <h2 className="font-display text-lg font-bold text-white">Email Support & Enquiries</h2>
               <p className="font-display text-xl font-bold text-[#16C784] tabular-nums-display">
-                {settings.whatsappNumber}
+                {settings.email}
               </p>
               <p className="text-xs text-[#9AA4B2]">
-                Reserved for official ICAN registration, exam, subscription &amp; exemption assistance, plus 24/7 general customer support. (Online tuition, Paystack checkouts, ATSWA guidance, store enquiries, and advertising all run directly in-app.)
+                Official ICAN registration, exam, subscription &amp; exemption assistance, plus general customer support. (Online tuition, Paystack checkouts, ATSWA guidance, store enquiries, and advertising all run directly in-app.)
               </p>
-              <button
-                type="button"
-                onClick={() => openWhatsAppModal({ category: 'General Support Enquiry' })}
+              <a
+                href={`mailto:${settings.email}`}
                 className="v-btn-primary w-full text-xs"
               >
-                <MessageCircle className="h-4 w-4" /> Open Prefilled WhatsApp Chat
-              </button>
+                <MessageCircle className="h-4 w-4" /> Compose Support Email
+              </a>
             </div>
 
             {/* Official Phone Numbers */}
@@ -197,7 +195,7 @@ export default function ContactPage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="v-label" htmlFor="ct-phone">Phone / WhatsApp Number</label>
+                <label className="v-label" htmlFor="ct-phone">Phone Number</label>
                 <input
                   id="ct-phone"
                   type="tel"

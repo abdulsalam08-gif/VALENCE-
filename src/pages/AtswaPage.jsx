@@ -14,11 +14,13 @@ import {
   UploadCloud,
   Send,
   ShoppingBag,
+  FileQuestion,
 } from 'lucide-react';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../context/PlatformContext';
 import { useToast } from '../context/ToastContext';
 import Badge from '../components/ui/Badge';
 import CountdownTimer from '../components/ui/CountdownTimer';
+import TasterDrawer from '../components/TasterDrawer';
 import { calculateAtswaTuition, formatNaira } from '../lib/pricing';
 import { formatReadableDate, getSessionLifecycle } from '../lib/examSchedule';
 
@@ -27,6 +29,7 @@ export default function AtswaPage() {
   const { atswaLevels, atswaEntryPathways, atswaRegistrationGuide, sessions, settings } = usePublicData();
   const toast = useToast();
   const [unlocking, setUnlocking] = useState(false);
+  const [tasterOpen, setTasterOpen] = useState(false);
 
   const atswaSessions = useMemo(
     () => sessions.filter((s) => s.programme === 'ATSWA'),
@@ -214,25 +217,34 @@ export default function AtswaPage() {
             <div className="lg:col-span-7 space-y-6">
               <div className="v-card p-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="font-display text-2xl font-bold text-white">{activeLevel.name}</h2>
-                    <p className="text-xs text-[#9AA4B2] mt-1">{activeLevel.summary}</p>
-                  </div>
+                <div>
+                  <h2 className="font-display text-2xl font-bold text-white">{activeLevel.name}</h2>
+                  <p className="text-xs text-[#9AA4B2] mt-1">{activeLevel.summary}</p>
+                </div>
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() =>
-                      setSelectedCourseIds(
-                        selectedCourseIds.length === activeLevel.courses.length
-                          ? []
-                          : activeLevel.courses.map((c) => c.id)
-                      )
-                    }
-                    className="text-xs font-semibold text-[#16C784] hover:underline"
+                    onClick={() => setTasterOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#16C784]/10 border border-[#16C784]/30 px-3 py-1.5 text-xs font-semibold text-[#16C784] hover:bg-[#16C784]/20 transition-colors"
                   >
+                    <FileQuestion className="h-3.5 w-3.5" /> Preview Taster
+                  </button>
+                  <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedCourseIds(
+                      selectedCourseIds.length === activeLevel.courses.length
+                        ? []
+                        : activeLevel.courses.map((c) => c.id)
+                    )
+                  }
+                  className="text-xs font-semibold text-[#16C784] hover:underline"
+                >
                     {selectedCourseIds.length === activeLevel.courses.length
                       ? 'Clear selection'
                       : 'Select all 4 courses'}
                   </button>
+                </div>
                 </div>
 
                 <div className="space-y-2.5">
@@ -631,6 +643,14 @@ export default function AtswaPage() {
           </div>
         </div>
       </section>
+
+      <TasterDrawer
+        open={tasterOpen}
+        onClose={() => setTasterOpen(false)}
+        programme="ATSWA"
+        level={activeLevel}
+        session={activeDiet}
+      />
     </div>
   );
 }

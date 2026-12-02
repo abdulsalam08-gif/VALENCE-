@@ -3,7 +3,7 @@ import { Outlet, useLocation } from 'react-router-dom';
 import Navbar from './Navbar';
 import Footer from './Footer';
 import MobileBottomNav from './MobileBottomNav';
-import WhatsAppWidget from '../ui/WhatsAppWidget';
+
 
 export default function PublicLayout() {
   const { pathname, hash } = useLocation();
@@ -27,7 +27,6 @@ export default function PublicLayout() {
       </main>
       <Footer />
       <MobileBottomNav />
-      <WhatsAppWidget />
     </div>
   );
 }

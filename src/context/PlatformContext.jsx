@@ -63,7 +63,6 @@ const PlatformContext = createContext(null);
 const AuthContext = createContext(null);
 const PublicDataContext = createContext(null);
 const CartContext = createContext(null);
-const UiContext = createContext(null);
 const CART_STORAGE_KEY = 'valence_cart_v1';
 
 // Map database store_products row to UI product model (preserving static enrichment where present)
@@ -198,29 +197,73 @@ function mergePageTickerRows(rows) {
 }
 
 function mapAnnouncementRow(row) {
+  // Maps announcement_posts rows (id, profile_id, title, content, category,
+  // audience, is_official, status, created_at) to the shape rendered by
+  // HomePage / AnnouncementsPage. authorName is always set so the homepage
+  // avatar logic (authorName.split(' ')) never crashes on a published row.
   return {
-    id: row.slug || row.id,
+    id: row.id,
     dbId: row.id,
-    authorName: row.author_display_name,
-    authorCategory: row.author_category_label,
-    verifiedBadge: row.verified_badge_label || null,
-    isOfficial: Boolean(row.is_official),
-    pinned: Boolean(row.is_pinned),
-    category: row.category || 'General',
-    audience: row.audience_label || 'Public · All Candidates',
-    audienceScope: row.audience_scope || 'public',
     title: row.title,
     content: row.content,
-    timestamp: row.published_at
-      ? new Date(row.published_at).toLocaleDateString('en-NG', {
+    category: row.category || 'General',
+    audience: row.audience || 'Public · All Candidates',
+    isOfficial: Boolean(row.is_official),
+    authorName: row.is_official ? 'VALENCE' : 'VALENCE Member',
+    authorCategory: row.is_official ? 'VALENCE Administrator' : 'Community Member',
+    verifiedBadge: row.is_official ? 'OFFICIAL' : null,
+    timestamp: row.created_at
+      ? new Date(row.created_at).toLocaleDateString('en-NG', {
           day: 'numeric',
           month: 'short',
           year: 'numeric',
         })
       : 'Live Notice',
-    likes: Number(row.like_count ?? 0),
-    comments: Number(row.comment_count ?? 0),
-    reposts: Number(row.repost_count ?? 0),
+    likes: 0,
+    comments: 0,
+  };
+}
+
+// Maps a verified advertiser row (physical tuition centre, textbook author or
+// vendor) to the centre shape rendered by HomePage / TuitionCentresPage.
+function mapVerifiedAdvertiserRow(row) {
+  return {
+    id: row.id,
+    name: row.centre_name,
+    location: row.address || 'Nigeria',
+    description: row.business_description || '',
+    schedule: `Verified · ${row.category || 'Tuition Centre'}`,
+    mode: row.category || 'Tuition Centre',
+    verified: true,
+    sponsored: false,
+    adLabel: '',
+    programmes: Array.isArray(row.programmes_offered) ? row.programmes_offered : [],
+  };
+}
+
+// Maps a fetch_verified_tutors() RPC row to the tutor card shape rendered by
+// HomePage (Featured VALENCE Tutors). Includes the real verification proof:
+// certificates (name/issuing body/number/date), the qualifying assessment
+// result, and the verification timestamp.
+function mapVerifiedTutorRow(row) {
+  const name = row.name || 'Verified VALENCE Tutor';
+  return {
+    id: row.id,
+    name,
+    initials:
+      name
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((w) => w[0])
+        .join('')
+        .toUpperCase() || 'VT',
+    tier: row.tier || 'Verified VALENCE Tutor',
+    credentials: Array.isArray(row.credentials) ? row.credentials : [],
+    certificates: Array.isArray(row.certificates) ? row.certificates : [],
+    assessment: row.assessment || null,
+    verifiedAt: row.verified_at || null,
+    bio: row.bio || '',
+    courses: Array.isArray(row.courses) ? row.courses : [],
   };
 }
 
@@ -611,6 +654,8 @@ export function PublicDataProvider({ children }) {
         eventsRes,
         exemptionRes,
         examSessionsRes,
+        advertiserRes,
+        tutorListRes,
       ] = await Promise.all([
         // platform_settings: key-value store (all rows)
         supabase.from('platform_settings').select('*'),
@@ -662,6 +707,17 @@ export function PublicDataProvider({ children }) {
           .eq('is_archived', false)
           .order('year', { ascending: false })
           .order('exam_starts', { ascending: true }),
+        // Verified advertisers (physical tuition centres, textbook authors, vendors).
+        // Public read allowed via the advertisers_select_verified_public policy.
+        supabase
+          .from('advertisers')
+          .select('id, centre_name, address, business_description, programmes_offered, category, verification_status')
+          .eq('verification_status', 'verified')
+          .order('created_at', { ascending: false })
+          .limit(12),
+        // Verified + assessment-passed tutors (SECURITY DEFINER RPC — tutor_profiles
+        // SELECT is owner/admin-only, so a public list needs a definer function).
+        supabase.rpc('fetch_verified_tutors'),
       ]);
 
       // Settings: build from key-value rows
@@ -754,6 +810,18 @@ export function PublicDataProvider({ children }) {
         setLiveDeliveryZones(merged);
       }
 
+      // Verified tuition centres / textbook advertisers: Admin-verified advertisers
+      // appear on the homepage Featured Centres section and TuitionCentresPage.
+      if (Array.isArray(advertiserRes.data)) {
+        setLiveCentres(advertiserRes.data.map(mapVerifiedAdvertiserRow));
+      }
+
+      // Verified faculty: Admin-verified tutors who passed the qualifying test
+      // appear on the homepage Featured Tutors section.
+      if (Array.isArray(tutorListRes.data)) {
+        setLiveTutors(tutorListRes.data.map(mapVerifiedTutorRow));
+      }
+
       // Opportunities: map from spec schema
       if (Array.isArray(oppsRes.data)) {
         setLiveOpportunities(
@@ -793,22 +861,10 @@ export function PublicDataProvider({ children }) {
         setLiveUniversityCounts(computeInstitutionCounts(mappedInst));
       }
 
-      // Announcements: map from spec schema
+      // Announcements: map from spec schema (all fields the homepage renders,
+      // including authorName — the homepage splits it for the avatar)
       if (Array.isArray(annRes.data) && annRes.data.length > 0) {
-        setLiveAnnouncements(
-          annRes.data.map((a) => ({
-            id: a.id,
-            title: a.title,
-            content: a.content,
-            category: a.category || 'General',
-            isOfficial: a.is_official,
-            profileName: 'VALENCE',
-            avatarUrl: null,
-            createdAt: a.created_at,
-            likes: 0,
-            comments: 0,
-          }))
-        );
+        setLiveAnnouncements(annRes.data.map(mapAnnouncementRow));
       }
 
       // Professional events: map from spec schema
@@ -867,15 +923,39 @@ export function PublicDataProvider({ children }) {
         void faqErr;
       }
 
-      // Non-spec tables (motivational quotes, page tickers, tuition centres,
-      // textbook advertisers, tutors) are not in the spec's section 25 database
-      // architecture. These use local seed data from platformConfig.js as the
-      // source of truth and will be migrated to spec tables in later phases.
+      // Verified tuition centres and tutors are now DB-backed (admin verification
+      // reflects on the homepage live). Only motivational quotes and page ticker
+      // notices remain local seed data from platformConfig.js.
     } catch (err) {
       // Gracefully fall back to local seed data on any DB error
       console.warn('refreshPublicData error, using local fallback:', err);
     } finally {
       setIsHydrating(false);
+    }
+  }, []);
+
+  // Live-reload verified centres & tutors when Admin verifies/updates an
+  // advertiser or tutor profile (verification reflects on the homepage instantly).
+  const reloadVerifiedLists = useCallback(async () => {
+    if (!supabase) return;
+    try {
+      const [adRes, tutorRes] = await Promise.all([
+        supabase
+          .from('advertisers')
+          .select('id, centre_name, address, business_description, programmes_offered, category, verification_status')
+          .eq('verification_status', 'verified')
+          .order('created_at', { ascending: false })
+          .limit(12),
+        supabase.rpc('fetch_verified_tutors'),
+      ]);
+      if (Array.isArray(adRes.data)) {
+        setLiveCentres(adRes.data.map(mapVerifiedAdvertiserRow));
+      }
+      if (Array.isArray(tutorRes.data)) {
+        setLiveTutors(tutorRes.data.map(mapVerifiedTutorRow));
+      }
+    } catch {
+      /* keep previous state on transient errors */
     }
   }, []);
 
@@ -962,22 +1042,26 @@ export function PublicDataProvider({ children }) {
         { event: 'INSERT', schema: 'public', table: 'announcement_posts' },
         (payload) => {
           if (payload.new && payload.new.status === 'published') {
-            setLiveAnnouncements((prev) => [
-              {
-                id: payload.new.id,
-                title: payload.new.title,
-                content: payload.new.content,
-                category: payload.new.category || 'General',
-                isOfficial: payload.new.is_official,
-                profileName: 'VALENCE',
-                avatarUrl: null,
-                createdAt: payload.new.created_at,
-                likes: 0,
-                comments: 0,
-              },
-              ...prev,
-            ]);
+            setLiveAnnouncements((prev) => [mapAnnouncementRow(payload.new), ...prev]);
           }
+        }
+      )
+      // Admin verifies an advertiser (tuition centre / textbook author / vendor)
+      // → homepage Featured Centres updates live.
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'advertisers' },
+        () => {
+          reloadVerifiedLists();
+        }
+      )
+      // Admin verifies a tutor / assessment result changes → homepage Featured
+      // Tutors updates live.
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'tutor_profiles' },
+        () => {
+          reloadVerifiedLists();
         }
       )
       .subscribe();
@@ -1215,48 +1299,13 @@ export function CartProvider({ children }) {
 }
 
 /* ------------------------------------------------------------------ *
- * UiProvider — UI-only state (WhatsApp modal). Consumers re-render
- * only when the modal state changes.
- * ------------------------------------------------------------------ */
-export function UiProvider({ children }) {
-  const [whatsAppModal, setWhatsAppModal] = useState({
-    open: false,
-    category: 'General Support Enquiry',
-    programme: '',
-    level: '',
-  });
-
-  const openWhatsAppModal = (preset = {}) => {
-    setWhatsAppModal({
-      open: true,
-      category: preset.category || 'General Support Enquiry',
-      programme: preset.programme || '',
-      level: preset.level || '',
-    });
-  };
-
-  const closeWhatsAppModal = () => {
-    setWhatsAppModal((prev) => ({ ...prev, open: false }));
-  };
-
-  const uiValue = useMemo(
-    () => ({ whatsAppModal, openWhatsAppModal, closeWhatsAppModal }),
-    [whatsAppModal]
-  );
-
-  return <UiContext.Provider value={uiValue}>{children}</UiContext.Provider>;
-}
-
-/* ------------------------------------------------------------------ *
  * Composition + hooks
  * ------------------------------------------------------------------ */
 export function PlatformProvider({ children }) {
   return (
     <PublicDataProvider>
       <AuthProvider>
-        <CartProvider>
-          <UiProvider>{children}</UiProvider>
-        </CartProvider>
+        <CartProvider>{children}</CartProvider>
       </AuthProvider>
     </PublicDataProvider>
   );
@@ -1280,20 +1329,13 @@ export function useCart() {
   return ctx;
 }
 
-export function useUi() {
-  const ctx = useContext(UiContext);
-  if (!ctx) throw new Error('useUi must be used within UiProvider');
-  return ctx;
-}
-
 // Legacy merged hook — prefer the focused hooks (useAuth / usePublicData /
-// useCart / useUi) so components only re-render on their slice's changes.
+// useCart) so components only re-render on their slice's changes.
 export function usePlatform() {
   return {
     ...useAuth(),
     ...usePublicData(),
     ...useCart(),
-    ...useUi(),
   };
 }
 

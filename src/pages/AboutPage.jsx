@@ -9,7 +9,7 @@ import {
   Banknote,
   Building2,
 } from 'lucide-react';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../context/PlatformContext';
 import Badge from '../components/ui/Badge';
 
 const COMMUNITIES_SERVED = [

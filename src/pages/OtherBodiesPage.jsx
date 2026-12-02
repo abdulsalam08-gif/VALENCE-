@@ -16,8 +16,9 @@ import {
   Clock,
   Award,
 } from 'lucide-react';
-import { usePublicData, useUi } from '../context/PlatformContext';
+import { usePublicData } from '../context/PlatformContext';
 import { useToast } from '../context/ToastContext';
+import { fetchActiveAdCampaignsPublic } from '../lib/advertising';
 import Badge from '../components/ui/Badge';
 
 export default function OtherBodiesPage() {
@@ -156,6 +157,41 @@ export default function OtherBodiesPage() {
 function OtherBodiesOverview({ body, settings }) {
   const totalPapers = body.levels.reduce((sum, lvl) => sum + lvl.courses.length, 0);
 
+  // Soft-copy materials: active campaigns from verified authors advertising
+  // for THIS body. Match the body code/name against target audiences,
+  // programmes offered and copy text.
+  const [softcopy, setSoftcopy] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const match = (body.name || '').toLowerCase();
+    fetchActiveAdCampaignsPublic()
+      .then((campaigns) => {
+        if (cancelled || !match) return;
+        const matched = campaigns
+          .filter((c) => {
+            const haystack = [
+              ...(c.target_audiences || []),
+              ...(c.programmes_offered || []),
+              c.copy_text || '',
+              c.centre_name || '',
+            ]
+              .join(' ')
+              .toLowerCase();
+            return haystack.includes(match);
+          })
+          .filter((c) => c.softcopy_url)
+          .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+        setSoftcopy(matched);
+      })
+      .catch(() => {
+        if (!cancelled) setSoftcopy([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [body.name]);
+
   return (
     <section className="py-14 sm:py-18">
       <div className="v-container space-y-10">
@@ -222,7 +258,7 @@ function OtherBodiesOverview({ body, settings }) {
                 </div>
                 <h3 className="font-display font-bold text-white">Registration & Fee Support</h3>
                 <p className="text-xs text-[#9AA4B2]">
-                  24/7 WhatsApp support for official {body.name} registration, subscription, and exam fee assistance. All online tuition and payments run in-app via Paystack.
+                  24/7 email support for official {body.name} registration, subscription, and exam fee assistance. All online tuition and payments run in-app via Paystack.
                 </p>
               </div>
               <div className="v-card-hover p-6 space-y-3">
@@ -244,6 +280,87 @@ function OtherBodiesOverview({ body, settings }) {
                 </p>
               </div>
             </div>
+          </div>
+
+          {/* Soft-Copy Materials — live verified-author download links for this body */}
+          <div className="mt-8">
+            <div className="flex items-start justify-between gap-3 mb-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Download className="h-4 w-4 text-[#16C784]" />
+                  <h2 className="font-display text-xl font-bold text-white">
+                    Soft-Copy Materials for {body.name}
+                  </h2>
+                </div>
+                <p className="text-sm text-[#9AA4B2]">
+                  VALENCE sells hard-copy materials exclusively for ATSWA and ICAN. For {body.name},
+                  verified authors publish original soft-copy study packs — download them directly
+                  from their ad cards below.
+                </p>
+              </div>
+              <Link
+                to="/tuition-centres"
+                className="v-btn-secondary text-xs shrink-0 self-start"
+              >
+                All partners <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+
+            {softcopy.length === 0 ? (
+              <div className="v-card p-6 space-y-3">
+                <div className="flex items-center gap-2">
+                  <BookOpen className="h-5 w-5 text-[#16C784]" />
+                  <h3 className="font-display font-bold text-white">No live soft-copy campaigns yet</h3>
+                </div>
+                <p className="text-xs text-[#9AA4B2] leading-relaxed">
+                  Verified {body.name} authors appear here as soon as they book an active
+                  advertisement with a soft-copy download link. Browse the full{' '}
+                  <Link to="/tuition-centres" className="text-[#16C784] hover:underline">
+                    Tuition Centres &amp; Partners
+                  </Link>{' '}
+                  directory, or{' '}
+                  <Link to="/advertise" className="text-[#16C784] hover:underline">
+                    advertise as an author
+                  </Link>{' '}
+                  to list your materials.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {softcopy.map((c) => (
+                  <div key={c.id} className="v-card-hover p-5 flex flex-col justify-between gap-4">
+                    <div className="space-y-3">
+                      <div className="flex items-center gap-2">
+                        <div className="h-9 w-9 rounded-xl bg-[#16C784]/15 border border-[#16C784]/30 flex items-center justify-center text-[#16C784]">
+                          <BookOpen className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-bold text-white truncate">{c.centre_name}</p>
+                          <p className="text-[11px] text-[#9AA4B2]">{c.campaign_name}</p>
+                        </div>
+                        <Badge variant="verified">Verified Author</Badge>
+                      </div>
+                      {(c.business_description || c.copy_text) && (
+                        <p className="text-xs text-[#9AA4B2] leading-relaxed line-clamp-3">
+                          {c.business_description || c.copy_text}
+                        </p>
+                      )}
+                      {c.isbn_or_publisher && (
+                        <p className="text-[10.5px] text-[#667085]">{c.isbn_or_publisher}</p>
+                      )}
+                    </div>
+                    <a
+                      href={c.softcopy_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#16C784] px-3 py-2 text-xs font-semibold text-[#06130D] hover:bg-[#16C784]/90 transition-colors"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Download Soft-Copy
+                    </a>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Materials note */}
@@ -578,7 +695,7 @@ function OtherBodiesExemptions({ body, settings }) {
 
 function OtherBodiesRegistration({ body, settings }) {
   const toast = useToast();
-  const { openWhatsAppModal } = useUi();
+
   const process = body.registrationProcess;
 
   return (
@@ -587,7 +704,7 @@ function OtherBodiesRegistration({ body, settings }) {
         <div className="space-y-2">
           <h2 className="font-display text-2xl font-bold text-white">{body.name} Registration Process</h2>
           <p className="text-sm text-[#9AA4B2]">
-            Step-by-step registration for first-time and returning candidates. VALENCE provides WhatsApp support for official registration and fee assistance.
+            Step-by-step registration for first-time and returning candidates. VALENCE provides email support for official registration and fee assistance.
           </p>
         </div>
 
@@ -646,7 +763,7 @@ function OtherBodiesRegistration({ body, settings }) {
           </div>
         </div>
 
-        {/* WhatsApp support */}
+        {/* Email support */}
         <div className="v-glass-card p-6 sm:p-8 border-[#16C784]/35 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5">
           <div className="space-y-1.5">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#16C784]">
@@ -656,17 +773,16 @@ function OtherBodiesRegistration({ body, settings }) {
               Need help with {body.name} registration and fees?
             </h3>
             <p className="text-xs sm:text-sm text-[#9AA4B2]">
-              24/7 WhatsApp support for official registration, subscription, exam fees, and exemption processing. All online tuition and payments run in-app via Paystack.
+              Official email support for registration, subscription, exam fees, and exemption processing. All online tuition and payments run in-app via Paystack.
             </p>
           </div>
           <div className="flex flex-wrap gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => openWhatsAppModal({ category: `${body.name} Registration & Fee Assistance` })}
+            <a
+              href={`mailto:${settings.email}?subject=${encodeURIComponent(`${body.name} Registration & Fee Assistance`)}`}
               className="v-btn-primary text-xs"
             >
-              <MessageCircle className="h-4 w-4" /> WhatsApp Support
-            </button>
+              <MessageCircle className="h-4 w-4" /> Email Support
+            </a>
             <Link to="/portal/student?mode=register" className="v-btn-secondary text-xs">
               Apply for Tuition <ArrowRight className="h-3.5 w-3.5" />
             </Link>

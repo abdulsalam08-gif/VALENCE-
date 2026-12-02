@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { useAuth, useCart, usePublicData, useUi } from '../../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../../context/PlatformContext';
 import { useToast } from '../../context/ToastContext';
 import { uploadGalleryPhoto, fetchGalleryPhotos, deleteGalleryPhoto } from '../../lib/auth';
 import { ImagePlus, Loader2, Trash2, Check, X, Camera } from 'lucide-react';

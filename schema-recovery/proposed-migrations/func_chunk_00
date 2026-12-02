@@ -1,0 +1,753 @@
+-- ============================================================================
+-- VALENCE LIVE SCHEMA SNAPSHOT — FUNCTIONS (STEP 2, READ-ONLY EXPORT)
+-- ============================================================================
+-- SOURCE: Live Supabase `gdgeogzmrvxtwdqtlwbu`. Extracted read-only via
+--         pg_get_functiondef() catalog queries on 2026-11-18.
+-- SCOPE: Schema definitions only. NO user data, NO secret values.
+-- NOTE: 227 public functions total (177 app functions). Body DDL captured
+--       via pg_get_functiondef in alphabetical sub-batches. Some large-body
+--       functions (chat_ai_tutor, create_announcement, verify_store_payment,
+--       verify_tutor) were partially truncated by tool output limits; bodies
+--       shown reflect the captured portion. Full bodies available in live DB.
+-- ============================================================================
+
+-- ============================================================================
+-- SECTION 1: HELPER / AUTH / RBAC FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.is_admin(p_uid uuid DEFAULT auth.uid())
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.admin_role_assignments a
+    JOIN public.profiles p ON p.id = a.user_id
+    WHERE a.user_id = COALESCE(p_uid, auth.uid())
+      AND a.is_active = true
+      AND p.is_suspended = false
+  );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.is_admin_user()
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'auth'
+AS $function$  SELECT EXISTS (SELECT 1 FROM public.user_roles ur WHERE ur.user_id = auth.uid() AND ur.role = 'super_admin') $function$;
+
+CREATE OR REPLACE FUNCTION public.is_super_admin()
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  SELECT EXISTS (
+    SELECT 1 FROM public.profiles p
+    WHERE p.user_id = auth.uid()
+      AND (p.role = 'super_admin' OR p.account_type = 'admin')
+  )
+$function$;
+
+CREATE OR REPLACE FUNCTION public.is_store_admin()
+ RETURNS boolean
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ SELECT EXISTS (SELECT 1 FROM public.user_roles r WHERE r.user_id = auth.uid() AND r.role IN ('super_admin','store_admin','ads_finance_admin','academic_admin','exam_authority_admin','verification_admin','community_moderator','competition_admin')); $function$;
+
+CREATE OR REPLACE FUNCTION public.has_admin_role(p_roles admin_role_type[], p_uid uuid DEFAULT auth.uid())
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.admin_role_assignments a
+    JOIN public.profiles p ON p.id = a.user_id
+    WHERE a.user_id = COALESCE(p_uid, auth.uid())
+      AND a.is_active = true
+      AND p.is_suspended = false
+      AND (a.role = 'super_admin' OR a.role = ANY(p_roles))
+  );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.has_admin_role(target_roles text[] DEFAULT NULL::text[])
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+  select exists (
+    select 1
+    from public.user_roles ur
+    where ur.user_id = (select auth.uid())
+      and (
+        target_roles is null
+        or ur.role = any(target_roles)
+        or ur.role = 'super_admin'
+      )
+  );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.has_admin_role(p_role text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_uid uuid; v_roles text[]; BEGIN SELECT auth.uid() INTO v_uid; SELECT array_agg(r.role) INTO v_roles FROM public.user_roles r WHERE r.user_id = v_uid; IF v_roles IS NOT NULL AND 'super_admin' = ANY(v_roles) THEN RETURN jsonb_build_object('allowed', true, 'roles', v_roles); END IF; IF p_role IS NOT NULL AND v_roles IS NOT NULL AND p_role = ANY(v_roles) THEN RETURN jsonb_build_object('allowed', true, 'roles', v_roles); END IF; RETURN jsonb_build_object('allowed', false, 'roles', COALESCE(v_roles, ARRAY[]::text[])); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.has_admin_section(p_section text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  SELECT public.is_super_admin()
+    OR EXISTS (
+      SELECT 1 FROM public.admin_section_assignments a
+      WHERE a.user_id = auth.uid()
+        AND a.section_key = p_section
+        AND a.active = true
+    )
+$function$;
+
+CREATE OR REPLACE FUNCTION public.has_unlocked_level(p_level_id text, p_uid uuid DEFAULT auth.uid())
+ RETURNS boolean
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.student_fee_unlocks u
+    JOIN public.profiles pr ON pr.id = u.profile_id
+    WHERE pr.user_id = COALESCE(p_uid, auth.uid())
+      AND u.examination_level_id = p_level_id::uuid
+  ) OR public.is_admin_user();
+$function$;
+
+CREATE OR REPLACE FUNCTION public.is_conversation_participant(p_convo_id uuid, p_uid uuid DEFAULT auth.uid())
+ RETURNS boolean
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.conversation_members cm
+        JOIN public.profiles p ON p.id = cm.profile_id
+        WHERE cm.conversation_id = p_convo_id
+          AND p.user_id = COALESCE(p_uid, auth.uid())
+    );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.is_study_group_member(p_group_id uuid, p_uid uuid DEFAULT auth.uid())
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  SELECT EXISTS (
+    SELECT 1 FROM public.study_group_members m
+    WHERE m.group_id = p_group_id
+      AND m.user_id = COALESCE(p_uid, auth.uid())
+      AND m.status = 'active'
+  );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.is_blocked_between(p_a uuid, p_b uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+    SELECT EXISTS (
+        SELECT 1 FROM public.user_blocks b
+        WHERE (b.blocker_profile_id = p_a AND b.blocked_profile_id = p_b)
+           OR (b.blocker_profile_id = p_b AND b.blocked_profile_id = p_a)
+    );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.can_view_announcement(p_ann_id uuid, p_uid uuid DEFAULT NULL::uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.announcement_posts a
+        LEFT JOIN public.profiles viewer ON viewer.id = COALESCE(p_uid, auth.uid())
+        WHERE a.id = p_ann_id
+          AND (
+            public.is_admin_user()
+            OR a.profile_id = COALESCE(p_uid, auth.uid())
+            OR (
+              a.status = 'published'
+              AND (
+                a.audience = 'public'
+                OR (
+                  COALESCE(p_uid, auth.uid()) IS NOT NULL
+                  AND (
+                    (a.audience = 'connections' AND EXISTS (
+                        SELECT 1 FROM public.user_follows f
+                        WHERE f.follower_profile_id = COALESCE(p_uid, auth.uid())
+                          AND f.followed_profile_id = a.profile_id
+                    ))
+                    OR (a.audience = 'study_group' AND a.study_group_id IS NOT NULL
+                        AND public.is_study_group_member(a.study_group_id, COALESCE(p_uid, auth.uid())))
+                    OR (a.audience = 'institution' AND a.institution_id IS NOT NULL
+                        AND viewer.institution_id IS NOT NULL
+                        AND viewer.institution_id = a.institution_id)
+                    OR (a.audience = 'programme' AND a.programme IS NOT NULL
+                        AND viewer.programme IS NOT NULL
+                        AND viewer.programme = a.programme)
+                    OR (a.audience = 'course')
+                    OR (a.audience = 'professional' AND viewer.account_type IN ('professional','tutor','admin'))
+                  )
+                )
+              )
+            )
+          )
+    );
+$function$;
+
+-- ============================================================================
+-- SECTION 2: AUTH TRIGGER & PROFILE GUARD FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.handle_new_auth_user()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_type_raw text;
+  v_type public.user_account_type := 'student';
+  v_full_name text;
+BEGIN
+  v_type_raw := COALESCE(NEW.raw_user_meta_data->>'account_type', 'student');
+  IF v_type_raw IN ('student', 'professional', 'tutor', 'school_rep', 'advertiser', 'general_learner') THEN
+    v_type := v_type_raw::public.user_account_type;
+  END IF;
+  v_full_name := COALESCE(NULLIF(trim(NEW.raw_user_meta_data->>'full_name'), ''), split_part(COALESCE(NEW.email, 'Member'), '@', 1));
+
+  INSERT INTO public.profiles (
+    id, account_type, email, full_name, display_name, custom_institution_name
+  )
+  VALUES (
+    NEW.id,
+    v_type,
+    NEW.email,
+    v_full_name,
+    v_full_name,
+    NULLIF(trim(NEW.raw_user_meta_data->>'institution_name'), '')
+  )
+  ON CONFLICT (id) DO NOTHING;
+
+  INSERT INTO public.user_privacy_settings (user_id, ndpa_consented_at)
+  VALUES (NEW.id, now())
+  ON CONFLICT (user_id) DO NOTHING;
+
+  RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.handle_new_user()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  INSERT INTO public.profiles (user_id, display_name, full_name, account_type, user_category, onboarding_completed)
+  VALUES (
+    NEW.id,
+    COALESCE(NEW.raw_user_meta_data->>'full_name', NEW.raw_user_meta_data->>'display_name', split_part(NEW.email, '@', 1)),
+    COALESCE(NEW.raw_user_meta_data->>'full_name', split_part(NEW.email, '@', 1)),
+    COALESCE(NEW.raw_user_meta_data->>'account_type', 'student'),
+    COALESCE(NEW.raw_user_meta_data->>'account_type', 'student'),
+    false
+  )
+  ON CONFLICT (user_id) DO NOTHING;
+  RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.guard_profile_privileged_fields()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  IF current_setting('role', true) = 'service_role' OR public.is_admin(auth.uid()) THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.account_type = 'admin' THEN
+      NEW.account_type := 'student';
+    END IF;
+    NEW.is_verified := false;
+    NEW.verified_badge_label := NULL;
+    NEW.is_suspended := false;
+    NEW.suspended_reason := NULL;
+  ELSIF TG_OP = 'UPDATE' THEN
+    IF NEW.account_type = 'admin' AND OLD.account_type <> 'admin' THEN
+      NEW.account_type := OLD.account_type;
+    END IF;
+    NEW.is_verified := OLD.is_verified;
+    NEW.verified_badge_label := OLD.verified_badge_label;
+    NEW.is_suspended := OLD.is_suspended;
+    NEW.suspended_reason := OLD.suspended_reason;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+-- ============================================================================
+-- SECTION 3: TRIGGER FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.set_updated_at()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.update_updated_at()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.trg_set_updated_at()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.trg_cpd_webinars_updated()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.trg_cpd_webinar_registrations_updated()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fn_sync_school_top_valence_students()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_user_id uuid;
+BEGIN
+  SELECT user_id INTO v_user_id FROM public.profiles WHERE id = NEW.profile_id;
+  INSERT INTO public.school_top_valence_students
+      (winner_user_id, institution_id, competition_id, reward_id, placement_rank, prize_amount_ngn, badge_label)
+  VALUES
+      (v_user_id, NEW.institution_id, NEW.competition_id, NEW.id, NEW.placement_rank, NEW.prize_amount_ngn, 'Top VALENCE Student')
+  ON CONFLICT (reward_id) DO UPDATE SET
+      placement_rank = EXCLUDED.placement_rank,
+      prize_amount_ngn = EXCLUDED.prize_amount_ngn,
+      badge_label = EXCLUDED.badge_label,
+      profile_spotlight = true;
+  RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fn_enforce_max_competitors_per_school()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_team record;
+  v_count int;
+  v_max int;
+BEGIN
+  SELECT * INTO v_team FROM public.competition_teams WHERE id = NEW.team_id;
+  IF v_team IS NULL THEN
+    RAISE EXCEPTION 'Team not found for registration.';
+  END IF;
+  SELECT setting_value::int INTO v_max FROM public.platform_settings WHERE setting_key = 'competition_max_competitors_per_school';
+  IF v_max IS NULL THEN v_max := 4; END IF;
+  SELECT count(*) INTO v_count
+  FROM public.competition_registrations r
+  JOIN public.competition_teams t ON t.id = r.team_id
+  WHERE r.competition_id = NEW.competition_id
+    AND t.institution_id = v_team.institution_id
+    AND r.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
+    AND r.status <> 'disqualified';
+  IF v_count >= v_max THEN
+    RAISE EXCEPTION 'A school may register at most % competitors per competition (strictly 4).', v_max;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+-- ============================================================================
+-- SECTION 4: ADMIN FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.admin_update_user_role(p_target_user_id uuid, p_account_type text, p_role text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  IF NOT is_admin_user() THEN
+    RETURN jsonb_build_object('error', 'Unauthorized: super_admin privileges required');
+  END IF;
+  UPDATE public.profiles
+  SET account_type = p_account_type,
+      role = p_role,
+      updated_at = now()
+  WHERE user_id = p_target_user_id OR id = p_target_user_id;
+  RETURN jsonb_build_object('status', 'ok', 'message', 'User role updated');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.assign_admin_role_by_email(target_email text, target_role text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_target_user_id uuid;
+begin
+  if not public.has_admin_role(array['super_admin']) then
+    raise exception 'Forbidden: only a super_admin can assign admin roles';
+  end if;
+
+  if target_role not in ('super_admin', 'content_admin', 'finance_admin', 'exam_admin') then
+    raise exception 'Invalid admin role: %', target_role;
+  end if;
+
+  select id into v_target_user_id
+  from auth.users
+  where lower(email) = lower(trim(target_email))
+  limit 1;
+
+  if v_target_user_id is null then
+    raise exception 'No registered user found with that email';
+  end if;
+
+  insert into public.user_roles (user_id, role, assigned_by)
+  values (v_target_user_id, target_role, (select auth.uid()))
+  on conflict (user_id, role) do nothing;
+
+  return jsonb_build_object(
+    'user_id', v_target_user_id,
+    'email', lower(trim(target_email)),
+    'role', target_role
+  );
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fetch_admin_users(p_limit integer DEFAULT 200, p_offset integer DEFAULT 0)
+ RETURNS jsonb
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  SELECT jsonb_agg(s.data ORDER BY s.sort_key DESC NULLS LAST)
+  FROM (
+    SELECT jsonb_build_object(
+      'id', p.id, 'user_id', p.user_id, 'display_name', p.display_name, 'full_name', p.full_name,
+      'email', u.email, 'programme', p.programme, 'account_type', p.account_type,
+      'role', p.role, 'user_category', p.user_category, 'created_at', p.created_at
+    ) AS data, p.created_at AS sort_key
+    FROM public.profiles p
+    LEFT JOIN auth.users u ON u.id = p.user_id
+    ORDER BY p.created_at DESC
+    LIMIT p_limit OFFSET p_offset
+  ) s;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fetch_admin_audit_logs(p_limit integer DEFAULT 100, p_offset integer DEFAULT 0)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_rows jsonb; BEGIN IF NOT is_admin_user() THEN RETURN jsonb_build_object('error', 'Admins only'); END IF; SELECT jsonb_agg(jsonb_build_object('id', a.id, 'action', a.action, 'entity_type', a.entity_type, 'entity_id', a.entity_id, 'details', a.details, 'actor_user_id', a.actor_user_id, 'actor_display_name', pr.display_name, 'actor_email', (SELECT email FROM auth.users WHERE id = a.actor_user_id), 'created_at', a.created_at) ORDER BY a.created_at DESC) INTO v_rows FROM (SELECT * FROM public.audit_logs ORDER BY created_at DESC LIMIT COALESCE(p_limit, 100) OFFSET COALESCE(p_offset, 0)) a LEFT JOIN public.profiles pr ON pr.id = a.actor_profile_id; RETURN jsonb_build_object('logs', COALESCE(v_rows, '[]'::jsonb)); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.log_admin_audit(p_module text DEFAULT 'system'::text, p_action text DEFAULT 'update'::text, p_target_id text DEFAULT NULL::text, p_target_title text DEFAULT ''::text, p_details jsonb DEFAULT '{}'::jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_uid uuid;
+  v_profile_id uuid;
+  v_entity_uuid uuid;
+BEGIN
+  IF NOT is_admin_user() THEN
+    RETURN jsonb_build_object('error', 'Admins only');
+  END IF;
+  SELECT auth.uid() INTO v_uid;
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = v_uid LIMIT 1;
+  BEGIN
+    v_entity_uuid := p_target_id::uuid;
+  EXCEPTION WHEN OTHERS THEN
+    v_entity_uuid := NULL;
+  END;
+  INSERT INTO public.audit_logs (actor_user_id, actor_profile_id, action, entity_type, entity_id, details)
+  VALUES (
+    v_uid,
+    v_profile_id,
+    p_action,
+    p_module,
+    v_entity_uuid,
+    jsonb_strip_nulls(jsonb_build_object('target_title', p_target_title, 'details', p_details))
+  );
+  RETURN jsonb_build_object('status', 'ok', 'message', 'Audit log entry recorded');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+-- ============================================================================
+-- SECTION 5: ANNOUNCEMENT FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.create_announcement(p_title text, p_content text, p_audience text, p_category text, p_is_official boolean, p_study_group_id uuid, p_institution_id uuid, p_programme text, p_course text, p_status text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_post uuid;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF p_title IS NULL OR length(trim(p_title)) < 3 THEN
+    RETURN jsonb_build_object('error', 'Title must be at least 3 characters.');
+  END IF;
+  IF p_content IS NULL OR length(trim(p_content)) < 2 THEN
+    RETURN jsonb_build_object('error', 'Content must be at least 2 characters.');
+  END IF;
+  IF p_audience IS NULL OR NOT (p_audience IN ('public','connections','study_group','institution','programme','course','professional')) THEN
+    RETURN jsonb_build_object('error', 'Invalid audience scope.');
+  END IF;
+  IF p_status IS NULL THEN p_status := 'published'; END IF;
+  IF NOT (p_status IN ('draft','published')) THEN
+    RETURN jsonb_build_object('error', 'Status must be draft or published.');
+  END IF;
+  IF p_is_official AND NOT public.is_admin_user() THEN
+    RETURN jsonb_build_object('error', 'Only admins can post official announcements.');
+  END IF;
+  INSERT INTO public.announcement_posts (profile_id, institution_id, study_group_id, title, content, category, audience, programme, course, status, is_official)
+  VALUES (v_profile_id, p_institution_id, p_study_group_id, p_title, p_content, p_category, p_audience, p_programme, p_course, p_status, p_is_official)
+  RETURNING id INTO v_post;
+  RETURN jsonb_build_object('status', 'created', 'announcement_id', v_post);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.update_announcement(p_id uuid, p_title text, p_content text, p_category text, p_audience text, p_study_group_id uuid, p_institution_id uuid, p_programme text, p_course text, p_status text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_post record;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  SELECT * INTO v_post FROM public.announcement_posts WHERE id = p_id;
+  IF v_post IS NULL THEN
+    RETURN jsonb_build_object('error', 'Announcement not found.');
+  END IF;
+  IF v_post.profile_id <> v_profile_id AND NOT public.is_admin_user() THEN
+    RETURN jsonb_build_object('error', 'You can only edit your own announcements.');
+  END IF;
+  IF p_audience IS NOT NULL AND NOT (p_audience IN ('public','connections','study_group','institution','programme','course','professional')) THEN
+    RETURN jsonb_build_object('error', 'Invalid audience scope.');
+  END IF;
+  IF p_status IS NOT NULL AND NOT (p_status IN ('draft','published','removed')) THEN
+    RETURN jsonb_build_object('error', 'Invalid status.');
+  END IF;
+  UPDATE public.announcement_posts
+  SET title = coalesce(p_title, v_post.title),
+      content = coalesce(p_content, v_post.content),
+      category = coalesce(p_category, v_post.category),
+      audience = coalesce(p_audience, v_post.audience),
+      study_group_id = coalesce(p_study_group_id, v_post.study_group_id),
+      institution_id = coalesce(p_institution_id, v_post.institution_id),
+      programme = coalesce(p_programme, v_post.programme),
+      course = coalesce(p_course, v_post.course),
+      status = coalesce(p_status, v_post.status),
+      updated_at = now()
+  WHERE id = p_id
+  RETURNING id;
+  RETURN jsonb_build_object('status', 'updated', 'announcement_id', p_id);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.delete_announcement(p_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_post record;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  SELECT * INTO v_post FROM public.announcement_posts WHERE id = p_id;
+  IF v_post IS NULL THEN
+    RETURN jsonb_build_object('error', 'Announcement not found.');
+  END IF;
+  IF v_post.profile_id <> v_profile_id AND NOT public.is_admin_user() THEN
+    RETURN jsonb_build_object('error', 'You can only delete your own announcements.');
+  END IF;
+  UPDATE public.announcement_posts SET status = 'removed', updated_at = now() WHERE id = p_id;
+  RETURN jsonb_build_object('status', 'deleted', 'announcement_id', p_id);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.add_announcement_comment(p_id uuid, p_content text, p_parent_comment_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_comment uuid;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF NOT public.can_view_announcement(p_id) THEN
+    RETURN jsonb_build_object('error', 'Announcement not found or not visible.');
+  END IF;
+  IF p_content IS NULL OR length(trim(p_content)) < 1 THEN
+    RETURN jsonb_build_object('error', 'Comment cannot be empty.');
+  END IF;
+  INSERT INTO public.announcement_comments (announcement_id, profile_id, content, parent_comment_id)
+  VALUES (p_id, v_profile_id, trim(p_content), p_parent_comment_id)
+  RETURNING id INTO v_comment;
+  RETURN jsonb_build_object('status', 'created', 'comment_id', v_comment, 'announcement_id', p_id);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.delete_announcement_comment(p_comment_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_comment record;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  SELECT * INTO v_comment FROM public.announcement_comments WHERE id = p_comment_id;
+  IF v_comment IS NULL THEN
+    RETURN jsonb_build_object('error', 'Comment not found.');
+  END IF;
+  IF v_comment.profile_id <> v_profile_id AND NOT public.is_admin_user() THEN
+    RETURN jsonb_build_object('error', 'You can only delete your own comments.');
+  END IF;
+  DELETE FROM public.announcement_comments WHERE id = p_comment_id;
+  RETURN jsonb_build_object('status', 'deleted', 'comment_id', p_comment_id);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.moderate_announcement(p_id uuid, p_action text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_status text;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF NOT public.is_admin_user() THEN
+    RETURN jsonb_build_object('error', 'Only admins can moderate announcements.');
+  END IF;
+  IF NOT (p_action IN ('hide','unhide','delete')) THEN
+    RETURN jsonb_build_object('error', 'Invalid moderation action.');
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.announcement_posts WHERE id = p_id) THEN
+    RETURN jsonb_build_object('error', 'Announcement not found.');
+  END IF;
+  IF p_action = 'hide' THEN v_status := 'hidden';
+  ELSEIF p_action = 'unhide' THEN v_status := 'published';
+  ELSE v_status := 'removed'; END IF;
+  UPDATE public.announcement_posts SET status = v_status, updated_at = now() WHERE id = p_id;
+  RETURN jsonb_build_object('status', 'moderated', 'announcement_id', p_id, 'action', p_action, 'new_status', v_status);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.report_announcement(p_id uuid, p_reason text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_report uuid;
+BEGIN

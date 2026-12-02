@@ -329,6 +329,21 @@ export const ICAN_PRICING_TABLE = [
 
 export const EXEMPTION_RULES = [
   {
+    id: 'olevel_direct',
+    label: "O'Level (WAEC/NECO/NABTEB) — School-Leaver Entry",
+    startingLevel: 'ATSWA ATS 1 (Commence ATSWA Undergraduate Route)',
+    estimatedDuration: '~2.5 – 3.5 years (without carryovers)',
+    exemptedCodes: [],
+    atswaExemptedLevels: [],
+    guidance:
+      "With a valid O'Level result (minimum 5 credits including English Language and Mathematics, in not more than two sittings), you commence the ATSWA undergraduate route at ATS 1. No prior accounting qualification is required — you clear ATS 1 → ATS 2 → ATS 3 to earn your AAT certificate, then advance to ICAN Skills & Professional.",
+    conditions: [
+      "Minimum 5 O'Level credits including English Language and Mathematics, in not more than two sittings.",
+      'Register for ATSWA ATS 1 and confirm your entry at least 7 days before Examination Day 1.',
+      'Complete ATS 1 → ATS 2 → ATS 3 to earn the AAT certificate before advancing to ICAN.',
+    ],
+  },
+  {
     id: 'bsc_hnd_accounting_mcati',
     label: 'B.Sc. / HND Accounting: ICAN-Accredited Institution with MCATI Agreement',
     startingLevel: 'ICAN Professional Level',
@@ -1179,8 +1194,8 @@ export const FAQS = [
     a: `Yes. VALENCE includes a built-in searchable directory of ${UNIVERSITY_COUNTS.total}+ accredited Nigerian tertiary institutions (${UNIVERSITY_COUNTS.universities} Federal, State and Private universities, ${UNIVERSITY_COUNTS.polytechnics} polytechnics, and ${UNIVERSITY_COUNTS.colleges} colleges of education and specialist colleges) across all 36 states and FCT Abuja, plus custom entry for any newly licensed institution.`,
   },
   {
-    q: 'How are online payments, store enquiries, ATSWA guidance and WhatsApp support handled?',
-    a: 'Paystack is the exclusive online checkout across all of VALENCE (tuition application unlocks, in-app online tuition, store orders, optional advertised textbook orders and ₦10,000/week advertising), verified server-side before access is granted. ATSWA document & registration guidance, study materials & delivery enquiries, and VALENCE ADVERTISE bookings all run directly inside the app. WhatsApp (+234 915 434 4663, 24/7) handles official ICAN fee/exemption assistance and general customer support.',
+    q: 'How are online payments, store enquiries, ATSWA guidance and support handled?',
+    a: 'Paystack is the exclusive online checkout across all of VALENCE (tuition application unlocks, in-app online tuition, store orders, optional advertised textbook orders and ₦10,000/week advertising), verified server-side before access is granted. ATSWA document & registration guidance, study materials & delivery enquiries, and VALENCE ADVERTISE bookings all run directly inside the app. Email support (atvalencecustomersupport@gmail.com, 24/7) handles official ICAN fee/exemption assistance and general customer support.',
   },
   {
     q: 'How fast is delivery for Past Questions and Study Packs, and how do discounts work?',
@@ -1478,11 +1493,11 @@ export const PAGE_TICKER_NOTICES = {
     items: [
       { id: 'pg-1', text: 'Registration for ICAN and ATSWA examinations is currently ongoing across all levels. Prepare early and beat the 7-day exam registration cutoff.', tag: 'Registration Open' },
       { id: 'pg-2', text: 'ATSWA diets hold over 2 days (second-to-last Tuesday & Wednesday of March and September); ICAN diets hold over 3 days (first Tuesday to Thursday of May and November).', tag: 'Diet Calendar' },
-      { id: 'pg-3', text: 'Need assistance with official ICAN registration, examination, annual subscription, development levy or exemption fees? Tap WhatsApp Support 24/7.', tag: 'Official ICAN Help' },
+      { id: 'pg-3', text: 'Need assistance with official ICAN registration, examination, annual subscription, development levy or exemption fees? Email atvalencecustomersupport@gmail.com 24/7.', tag: 'Official ICAN Help' },
       { id: 'pg-4', text: 'ATSWA document review and starting-level guidance run 100% inside the VALENCE app.', tag: 'ATSWA Desk' },
       { id: 'pg-5', text: 'Unlock full level cost implications (in-app online tuition plus verified advertising physical tuition centre fees) with a one-time ₦3,000 fee per level.', tag: 'Cost Unlock' },
       { id: 'pg-6', text: 'Automatic 30-day post-exam result countdowns are maintained live by the VALENCE Central Examination Authority.', tag: 'Result Tracker' },
-      { id: 'pg-7', text: 'Join the official VALENCE WhatsApp Channel for instant exam timetable, cutoff and diet announcements.', tag: 'WhatsApp Channel' },
+      { id: 'pg-7', text: 'Get instant exam timetable, cutoff and diet announcements — follow VALENCE updates in-app and via our official email notices.', tag: 'WhatsApp Channel' },
     ],
   },
   atswa: {
@@ -1502,7 +1517,7 @@ export const PAGE_TICKER_NOTICES = {
       { id: 'ex-1', text: 'ICAN student registration and exemption processing are ongoing. Check your eligible starting level and exempted papers instantly below.', tag: 'Exemption Check' },
       { id: 'ex-2', text: 'Download and cross-check the official ICAN Accredited Institutions list and MCATI partner institutions directory directly on this page.', tag: 'Accredited List' },
       { id: 'ex-3', text: 'AAT graduates, B.Sc./HND Accounting graduates and allied degree holders qualify for structured Foundation and Skills paper exemptions.', tag: 'Eligibility' },
-      { id: 'ex-4', text: 'Need help filing your official ICAN exemption or paying statutory fees? Contact our 24/7 WhatsApp Support Desk.', tag: '24/7 Support' },
+      { id: 'ex-4', text: 'Need help filing your official ICAN exemption or paying statutory fees? Contact our 24/7 support desk at atvalencecustomersupport@gmail.com.', tag: '24/7 Support' },
       { id: 'ex-5', text: 'Once exempted, order past questions only for the exact papers you need to sit (same-day delivery in Lagos, 1-day outside Lagos).', tag: 'Smart Ordering' },
     ],
   },
@@ -1512,7 +1527,7 @@ export const PAGE_TICKER_NOTICES = {
       { id: 'ig-1', text: 'Registration for ICAN Foundation, Skills and Professional diets is ongoing for both first-time applicants and returning candidates.', tag: 'Registration Open' },
       { id: 'ig-2', text: 'Read all 10 official ICAN candidate FAQs covering entry eligibility, ATSWA vs graduate pathways, exam steps and ACA completion timelines.', tag: 'Candidate Guide' },
       { id: 'ig-3', text: 'Access the official ICAN 2026 Syllabus PDF, examination docket portal, Accredited Institutions list and MCATI directory in one click.', tag: 'Official Docs' },
-      { id: 'ig-4', text: 'Our 24/7 WhatsApp Desk assists candidates with official ICAN registration, annual subscription, development levy, exemption and exam fees.', tag: 'Fee Assistance' },
+      { id: 'ig-4', text: 'Our 24/7 support desk (atvalencecustomersupport@gmail.com) assists candidates with official ICAN registration, annual subscription, development levy, exemption and exam fees.', tag: 'Fee Assistance' },
     ],
   },
   ican: {
@@ -1523,7 +1538,7 @@ export const PAGE_TICKER_NOTICES = {
       { id: 'ic-3', text: 'All in-app ICAN online classes are taught by manually verified tutors holding both AAT and ACA certificates, with 25% off 3 or more courses.', tag: 'Verified Tutors' },
       { id: 'ic-4', text: 'One-time ₦3,000 per-level unlock reveals online tuition alongside the exact verified cost implications of physical tuition centres advertising on VALENCE.', tag: 'Cost Unlock' },
       { id: 'ic-5', text: 'Sealed ICAN Pathfinder Past Questions (₦9,000/course, 6% off 2+) deliver the same day within Lagos and within 1 day outside Lagos; Study Packs show live availability.', tag: 'Fast Delivery' },
-      { id: 'ic-6', text: 'Need official ICAN registration, exam fee, annual subscription, development levy or exemption assistance? Tap WhatsApp Support 24/7.', tag: '24/7 Assistance' },
+      { id: 'ic-6', text: 'Need official ICAN registration, exam fee, annual subscription, development levy or exemption assistance? Email VALENCE support 24/7.', tag: '24/7 Assistance' },
     ],
   },
   tertiary: {
@@ -1559,7 +1574,7 @@ export const PAGE_TICKER_NOTICES = {
     items: [
       { id: 'cn-1', text: 'Welcome to VALENCE Connect: free academic and professional networking for ATSWA & ICAN candidates, 300 Nigerian campuses and chartered accountants.', tag: 'Free Network' },
       { id: 'cn-2', text: 'Form diet study groups, join 12 subject forums, share announcements across 7 controlled audiences and connect with verified ACA/FCA mentors.', tag: 'Collaborate' },
-      { id: 'cn-3', text: 'Follow the official VALENCE WhatsApp Channel for instant broadcasts on ICAN/ATSWA registration, study pack restocks and competition dates.', tag: 'WhatsApp Channel' },
+      { id: 'cn-3', text: 'Get instant broadcasts on ICAN/ATSWA registration, study pack restocks and competition dates via VALENCE in-app notices and email updates.', tag: 'WhatsApp Channel' },
       { id: 'cn-4', text: 'Protected by server-enforced audience permissions, profile verification badges and NDPA-aligned privacy settings.', tag: 'Safe Space' },
     ],
   },
@@ -1577,7 +1592,7 @@ export const PAGE_TICKER_NOTICES = {
     label: 'Careers',
     items: [
       { id: 'op-1', text: 'Every scholarship, undergraduate internship, NYSC placement, workshop and graduate audit/tax/finance role is manually verified by Admin.', tag: '100% Verified' },
-      { id: 'op-2', text: 'Zero fake or expired job cards: create a free VALENCE account and follow our official WhatsApp Channel for instant deadline alerts.', tag: 'Real Openings' },
+      { id: 'op-2', text: 'Zero fake or expired job cards: create a free VALENCE account and enable in-app notifications for instant deadline alerts.', tag: 'Real Openings' },
       { id: 'op-4', text: 'Progressing through ATSWA and ICAN (registration ongoing) strengthens your eligibility for Tier-1 audit, tax and advisory trainee programmes.', tag: 'Career Edge' },
     ],
   },
@@ -1604,7 +1619,7 @@ export const PAGE_TICKER_NOTICES = {
     items: [
       { id: 'sv-1', text: 'ICAN and ATSWA registration is ongoing: access verified in-app online tuition, 7-step study support, timetables, community and career tools in one place.', tag: '7 Pillars' },
       { id: 'sv-2', text: 'Past Questions deliver the same day within Lagos and within 1 day outside Lagos; Study Packs show live Admin-updated availability and ship when available.', tag: 'Bookstore' },
-      { id: 'sv-3', text: '24/7 support via email, prefilled WhatsApp for official ICAN fees & exemptions, and broadcast updates on our official WhatsApp Channel.', tag: '24/7 Support' },
+      { id: 'sv-3', text: '24/7 support via email (atvalencecustomersupport@gmail.com) for official ICAN fees & exemptions, plus in-app broadcast updates.', tag: '24/7 Support' },
     ],
   },
   about: {
@@ -1612,15 +1627,15 @@ export const PAGE_TICKER_NOTICES = {
     items: [
       { id: 'ab-1', text: 'Vita sine litteris mors est (Life without learning is death): uniting learning, networking, inter-school competition, marketplace and career growth.', tag: 'Mission' },
       { id: 'ab-2', text: 'Built for ATSWA & ICAN candidates, 300 accredited Nigerian universities, polytechnics & colleges, verified partners and chartered accountants.', tag: 'Nationwide' },
-      { id: 'ab-3', text: 'Follow the official VALENCE WhatsApp Channel and reach our team 24/7 at atvalencecustomersupport@gmail.com.', tag: 'Stay Connected' },
+      { id: 'ab-3', text: 'Reach our team 24/7 at atvalencecustomersupport@gmail.com and stay tuned to in-app announcements.', tag: 'Stay Connected' },
     ],
   },
   contact: {
     label: '24/7 Support',
     items: [
-      { id: 'ct-1', text: 'VALENCE Support is open 24/7 via atvalencecustomersupport@gmail.com, in-app support tickets, and WhatsApp (+234 915 434 4663).', tag: 'Always Open' },
-      { id: 'ct-2', text: 'Official ICAN registration, examination, subscription, development levy and exemption assistance is ongoing via WhatsApp Support.', tag: 'ICAN Fee Desk' },
-      { id: 'ct-3', text: 'Follow the official VALENCE WhatsApp Channel for instant updates on exam dates, registration cutoffs, study pack availability and competitions.', tag: 'Official Channel' },
+      { id: 'ct-1', text: 'VALENCE Support is open 24/7 via atvalencecustomersupport@gmail.com and in-app support tickets.', tag: 'Always Open' },
+      { id: 'ct-2', text: 'Official ICAN registration, examination, subscription, development levy and exemption assistance is ongoing via email support.', tag: 'ICAN Fee Desk' },
+      { id: 'ct-3', text: 'Get instant updates on exam dates, registration cutoffs, study pack availability and competitions via in-app notices and email.', tag: 'Official Channel' },
       { id: 'ct-4', text: 'Past Questions deliver the same day in Lagos and in 1 day outside Lagos; submit store or delivery enquiries directly inside the app.', tag: 'Fast Help' },
     ],
   },
@@ -1874,7 +1889,7 @@ export const ACCA_CANDIDATE_FAQS = [
   {
     num: 9,
     q: 'How do I get help with ACCA registration and fees?',
-    a: 'VALENCE provides 24/7 WhatsApp support for official ACCA registration, subscription, and exam fee assistance. All online tuition and payments run in-app via Paystack.',
+    a: 'VALENCE provides 24/7 email support for official ACCA registration, subscription, and exam fee assistance. All online tuition and payments run in-app via Paystack.',
   },
   {
     num: 10,
@@ -2084,7 +2099,7 @@ export const CIBN_CANDIDATE_FAQS = [
   {
     num: 9,
     q: 'How do I get help with CIBN registration and fees?',
-    a: 'VALENCE provides 24/7 WhatsApp support for official CIBN registration, subscription, and exam fee assistance. All online tuition and payments run in-app via Paystack.',
+    a: 'VALENCE provides 24/7 email support for official CIBN registration, subscription, and exam fee assistance. All online tuition and payments run in-app via Paystack.',
   },
   {
     num: 10,
@@ -2292,7 +2307,7 @@ export const CITN_CANDIDATE_FAQS = [
   {
     num: 9,
     q: 'How do I get help with CITN registration and fees?',
-    a: 'VALENCE provides 24/7 WhatsApp support for official CITN registration, subscription, and exam fee assistance. All online tuition and payments run in-app via Paystack.',
+    a: 'VALENCE provides 24/7 email support for official CITN registration, subscription, and exam fee assistance. All online tuition and payments run in-app via Paystack.',
   },
   {
     num: 10,
@@ -2502,7 +2517,7 @@ export const CIPM_CANDIDATE_FAQS = [
   {
     num: 9,
     q: 'How do I get help with CIPM registration and fees?',
-    a: 'VALENCE provides 24/7 WhatsApp support for official CIPM registration, subscription, and exam fee assistance. All online tuition and payments run in-app via Paystack.',
+    a: 'VALENCE provides 24/7 email support for official CIPM registration, subscription, and exam fee assistance. All online tuition and payments run in-app via Paystack.',
   },
   {
     num: 10,

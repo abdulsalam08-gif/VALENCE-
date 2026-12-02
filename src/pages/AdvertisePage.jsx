@@ -19,7 +19,7 @@ import {
   ShieldAlert,
   RotateCcw,
 } from 'lucide-react';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../context/PlatformContext';
 import { useToast } from '../context/ToastContext';
 import Badge from '../components/ui/Badge';
 import { calculateAdCampaignCost, formatNaira } from '../lib/pricing';

@@ -11,7 +11,7 @@ import {
   MessageCircle,
   CalendarClock,
 } from 'lucide-react';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { usePublicData } from '../context/PlatformContext';
 import Badge from '../components/ui/Badge';
 
 const SERVICES = [
@@ -76,7 +76,7 @@ const SERVICES = [
 ];
 
 export default function ServicesPage() {
-  const { openWhatsAppModal } = useUi();
+  const { settings } = usePublicData();
   return (
     <div className="divide-y divide-white/[0.06]">
       <section className="bg-grid-fintech py-14 sm:py-18">
@@ -125,16 +125,15 @@ export default function ServicesPage() {
                 Need Official ICAN Registration, Exemption or Exam Fee Assistance?
               </h3>
               <p className="text-xs text-[#9AA4B2] mt-1">
-                Launch a prefilled 24/7 WhatsApp message to the VALENCE support desk (all online tuition, ATSWA guidance, bookstore enquiries, and advertising run directly inside VALENCE).
+                Email the VALENCE support desk for 24/7 official assistance (all online tuition, ATSWA guidance, bookstore enquiries, and advertising run directly inside VALENCE).
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => openWhatsAppModal({ category: 'ICAN Official Registration Fee Assistance' })}
+            <a
+              href={`mailto:${settings.email}?subject=${encodeURIComponent('ICAN Official Registration Fee Assistance')}`}
               className="v-btn-primary text-xs shrink-0"
             >
-              <MessageCircle className="h-4 w-4" /> Start WhatsApp Enquiry
-            </button>
+              <MessageCircle className="h-4 w-4" /> Email the Support Desk
+            </a>
           </div>
         </div>
       </section>

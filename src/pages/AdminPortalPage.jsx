@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../context/PlatformContext';
 import { useToast } from '../context/ToastContext';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { ADMIN_ROLES } from '../lib/auth';
@@ -10,6 +10,7 @@ import { fetchAdvertiserVerificationQueue, reviewAdvertiserVerification, fetchAd
 import {
   checkAdminRole,
   savePlatformSetting,
+  saveProductAvailability,
   fetchAllPlatformSettings,
   saveDeliveryZone,
   saveFaq,
@@ -23,9 +24,17 @@ import {
   resolveModerationReport,
   resolveAnnouncementReport,
   fetchAdminAuditLogs,
+  fetchMySectionKeys,
 } from '../lib/adminRbac';
-import CompetitionAdminPage from './CompetitionAdminPage';
-import OpportunitiesAdminPage from './OpportunitiesAdminPage';
+import OpportunitiesProAdmin from '../components/OpportunitiesProAdmin';
+import UsersRolesAdmin from '../components/UsersRolesAdmin';
+import SectionAdminsAdmin from '../components/SectionAdminsAdmin';
+import ModerationAdmin from '../components/ModerationAdmin';
+import AuditLogsAdmin from '../components/AuditLogsAdmin';
+import AnnouncementsAdmin from '../components/AnnouncementsAdmin';
+import PlatformPricingAdmin from '../components/PlatformPricingAdmin';
+import VerificationQueuesAdmin from '../components/VerificationQueuesAdmin';
+import CompetitionsAdmin from '../components/CompetitionsAdmin';
 import Badge from '../components/ui/Badge';
 import {
   ShieldCheck,
@@ -47,41 +56,59 @@ import {
   ShoppingBag,
   Bell,
   Trophy,
-  Briefcase,
   Save,
   Trash2,
   UserPlus,
   ShieldAlert,
-  BookOpenCheck,
+  KeyRound,
 } from 'lucide-react';
 
+// Consolidated tab definitions. Three former separate tabs are now grouped:
+//   Verifications Hub  (tutors + advertising + verifications)
+//   Competitions & Podium (competitions + podium)
+//   Announcements & PRO (announcements + opportunities)
+// Each tab carries a canonical `sectionKey` used for section-scoped access
+// control (admin_section_assignments + has_admin_section()).
 const SECTIONS = [
-  { key: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { key: 'cms', label: 'Platform & Pricing CMS', icon: Settings2 },
-  { key: 'queue', label: 'Operations Queue', icon: ClipboardList },
-  { key: 'tutors', label: 'Tutor Verification', icon: BookOpenCheck },
-  { key: 'advertising', label: 'Ad Verification', icon: Megaphone },
-  { key: 'exams', label: 'Examination Authority', icon: CalendarDays },
-  { key: 'podium', label: 'Podium Ledger', icon: Trophy },
-  { key: 'moderation', label: 'Moderation', icon: ShieldAlert },
-  { key: 'audit', label: 'Audit Logs', icon: ClipboardList },
-  { key: 'competitions', label: 'Competitions', icon: Trophy },
-  { key: 'opportunities', label: 'Opportunities & PRO', icon: Briefcase },
-  { key: 'users', label: 'Users & Roles', icon: Users },
-  { key: 'announcements', label: 'Announcements', icon: Megaphone },
+  { key: 'overview', sectionKey: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { key: 'cms', sectionKey: 'cms', label: 'Platform & Pricing CMS', icon: Settings2 },
+  { key: 'queue', sectionKey: 'queue', label: 'Operations Queue', icon: ClipboardList },
+  { key: 'verifications', sectionKey: 'verifications_hub', label: 'Verifications Hub', icon: ShieldCheck },
+  { key: 'exams', sectionKey: 'exams', label: 'Examination Authority', icon: CalendarDays },
+  { key: 'competitions', sectionKey: 'competitions_podium', label: 'Competitions & Podium', icon: Trophy },
+  { key: 'moderation', sectionKey: 'moderation', label: 'Moderation', icon: ShieldAlert },
+  { key: 'audit', sectionKey: 'audit', label: 'Audit Logs', icon: ClipboardList },
+  { key: 'users', sectionKey: 'users', label: 'Users & Roles', icon: Users },
+  { key: 'announcements', sectionKey: 'comms_opportunities', label: 'Announcements & PRO', icon: Megaphone },
 ];
+
+// Map old tab keys to their consolidated replacements so deep links and
+// stale URL params fall back safely.
+const TAB_ALIASES = {
+  tutors: 'verifications',
+  advertising: 'verifications',
+  podium: 'competitions',
+  opportunities: 'announcements',
+};
 
 const NOTIFICATION_TYPES = ['support', 'atswa', 'store', 'book-enq', 'advertise'];
 
 export default function AdminPortalPage() {
-  const { user, adminRoles, profile, handleSignOut } = useAuth();
+  const { user, adminRoles, profile, setProfile, handleSignOut } = useAuth();
   const { liveExamSessions } = usePublicData();
   const toast = useToast();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [activeTab, setActiveTab] = useState(searchParams.get('section') || 'overview');
+  const [activeTab, setActiveTab] = useState(() => {
+    const raw = searchParams.get('section') || 'overview';
+    return TAB_ALIASES[raw] || raw;
+  });
+  // Sub-tab switchers for the three consolidated hubs
+  const [verifSubTab, setVerifSubTab] = useState('all');
+  const [compSubTab, setCompSubTab] = useState('competitions');
+  const [annSubTab, setAnnSubTab] = useState('announcements');
   const [stats, setStats] = useState(null);
   const [statsLoading, setStatsLoading] = useState(true);
 
@@ -101,6 +128,7 @@ export default function AdminPortalPage() {
 
   // Announcements
   const [announcements, setAnnouncements] = useState([]);
+  const [statusNote, setStatusNote] = useState('');
   const [tutorApps, setTutorApps] = useState([]);
   const [tutorCerts, setTutorCerts] = useState({});
   const [tutorProgramme, setTutorProgramme] = useState({});
@@ -141,14 +169,20 @@ export default function AdminPortalPage() {
   // Phase 16: RBAC gate check
   const [rbacGate, setRbacGate] = useState(null);
 
+  // Phase 18: section-scoped access + Section Admins management + password change
+  const [mySectionKeys, setMySectionKeys] = useState([]);
+  const [usersSubTab, setUsersSubTab] = useState('users');
+  const [pwModal, setPwModal] = useState({ open: false, value: '', error: '', busy: false });
+
   useEffect(() => {
     const section = searchParams.get('section');
     if (section) setActiveTab(section);
   }, [searchParams]);
 
   const setTab = (key) => {
-    setActiveTab(key);
-    setSearchParams({ section: key });
+    const normalized = TAB_ALIASES[key] || key;
+    setActiveTab(normalized);
+    setSearchParams({ section: normalized });
   };
 
   // ---- Data loaders ----
@@ -439,6 +473,17 @@ export default function AdminPortalPage() {
     }
   }, []);
 
+  // Phase 18: load the current user's active section assignments (section
+  // admins only — super admins implicitly hold every section).
+  const loadMySections = useCallback(async () => {
+    try {
+      const keys = await fetchMySectionKeys();
+      setMySectionKeys(keys);
+    } catch {
+      setMySectionKeys([]);
+    }
+  }, []);
+
   // ---- Phase 16 actions ----
 
   const saveFaqRow = async (faq) => {
@@ -560,36 +605,91 @@ export default function AdminPortalPage() {
     loadOverview();
   }, [user, loadOverview]);
 
+  // Resolve the active admin section/tab BEFORE the effects that consume it.
+  // Declared above the effects so the dependency arrays below are evaluated
+  // after `effectiveTab` is initialized (avoids a temporal-dead-zone
+  // ReferenceError during render).
+  // Non-admin members are redirected to their own portal by the route guard.
+  const isAdmin =
+    adminRoles.includes('super_admin') ||
+    adminRoles.some((r) => ADMIN_ROLES.some((ar) => ar.value === r));
+
+  // Phase 18: section-scoped access. Super admins hold every section; section
+  // admins hold only the sections granted to them via admin_section_assignments.
+  const isSuperAdmin =
+    profile?.role === 'super_admin' ||
+    profile?.account_type === 'admin' ||
+    adminRoles.includes('super_admin');
+  const allowedSections = isSuperAdmin
+    ? SECTIONS.map((s) => s.sectionKey)
+    : mySectionKeys;
+  const visibleSections = SECTIONS.filter((s) => allowedSections.includes(s.sectionKey));
+  // Fall back to the first allowed tab if the current tab is out of scope.
+  const safeTab = visibleSections.some((s) => s.key === activeTab)
+    ? activeTab
+    : visibleSections[0]?.key || 'overview';
+  const effectiveTab = safeTab;
+
   useEffect(() => {
     if (!user) return;
-    if (activeTab === 'cms') { loadCms(); loadFaqs(); loadDeliveryZones(); }
-    if (activeTab === 'queue') loadQueue();
-    if (activeTab === 'users') loadUsers();
-    if (activeTab === 'announcements') loadAnnouncements();
-    if (activeTab === 'tutors') loadTutors();
-    if (activeTab === 'advertising') loadAdVerification();
-    if (activeTab === 'exams') loadExamAuthority();
-    if (activeTab === 'podium') loadPodium(podiumFilter);
-    if (activeTab === 'moderation') loadModeration();
-    if (activeTab === 'audit') loadAudit();
-  }, [activeTab, user, loadCms, loadQueue, loadUsers, loadAnnouncements, loadAdVerification, loadExamAuthority, loadPodium, loadModeration, loadAudit, loadFaqs, loadDeliveryZones, podiumFilter]);
+    if (effectiveTab === 'cms') { loadCms(); loadFaqs(); loadDeliveryZones(); }
+    if (effectiveTab === 'queue') loadQueue();
+    if (effectiveTab === 'users') loadUsers();
+    if (effectiveTab === 'announcements') loadAnnouncements();
+    if (effectiveTab === 'verifications') { loadTutors(); loadAdVerification(); }
+    if (effectiveTab === 'exams') loadExamAuthority();
+    if (effectiveTab === 'competitions') loadPodium(podiumFilter);
+    if (effectiveTab === 'moderation') loadModeration();
+    if (effectiveTab === 'audit') loadAudit();
+  }, [effectiveTab, user, loadCms, loadQueue, loadUsers, loadAnnouncements, loadTutors, loadAdVerification, loadExamAuthority, loadPodium, loadModeration, loadAudit, loadFaqs, loadDeliveryZones, podiumFilter]);
 
   useEffect(() => {
     if (user) loadRbacGate();
   }, [user, loadRbacGate]);
 
+  useEffect(() => {
+    if (user) loadMySections();
+  }, [user, loadMySections]);
+
   if (!user) return null;
 
-  // Non-admin members are redirected to their own portal by the route guard.
-  const isAdmin =
-    adminRoles.includes('super_admin') ||
-    adminRoles.some((r) => ADMIN_ROLES.some((ar) => ar.value === r));
+  // effectiveTab / safeTab / visibleSections are resolved above the effects that
+  // consume them to avoid a temporal-dead-zone initialization error.
 
   // ---- Actions ----
   const handleSignOutClick = async () => {
     await handleSignOut();
     toast.success('Signed out', 'You have been logged out.');
     navigate('/');
+  };
+
+  // Phase 18: set a new password when must_change_password is flagged, then
+  // clear the flag on the profile so the prompt does not reappear.
+  const handlePasswordChange = async (e) => {
+    e.preventDefault();
+    if (!pwModal.value || pwModal.value.length < 8) {
+      setPwModal((p) => ({ ...p, error: 'Password must be at least 8 characters.' }));
+      return;
+    }
+    setPwModal((p) => ({ ...p, busy: true, error: '' }));
+    try {
+      const { error } = await supabase.auth.updateUser({ password: pwModal.value });
+      if (error) throw error;
+      await supabase
+        .from('profiles')
+        .update({ must_change_password: false, updated_at: new Date().toISOString() })
+        .eq('user_id', user.id);
+      const { data: fresh } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (fresh && setProfile) setProfile(fresh);
+      setPwModal({ open: false, value: '', error: '', busy: false });
+      toast.success('Password updated', 'Your password has been changed successfully.');
+    } catch (err) {
+      setPwModal((p) => ({ ...p, error: err.message, busy: false }));
+    }
   };
 
   const saveSetting = async (setting) => {
@@ -616,27 +716,28 @@ export default function AdminPortalPage() {
 
   const toggleProductAvailability = async (product) => {
     const next = !product.is_available;
-    const { error } = await supabase
-      .from('products')
-      .update({ is_available: next, availability_note: productNotes[product.id], updated_at: new Date().toISOString() })
-      .eq('id', product.id);
-    if (error) {
-      toast.error('Update failed', error.message);
-    } else {
+    try {
+      await saveProductAvailability({
+        productId: product.id,
+        isAvailable: next,
+        availabilityNote: productNotes[product.id] ?? null,
+      });
       toast.success(next ? 'Product published' : 'Product hidden', `${product.name} is now ${next ? 'available' : 'unavailable'}.`);
       loadCms();
+    } catch (err) {
+      toast.error('Update failed', err.message);
     }
   };
 
   const saveProductNote = async (product) => {
-    const { error } = await supabase
-      .from('products')
-      .update({ availability_note: productNotes[product.id], updated_at: new Date().toISOString() })
-      .eq('id', product.id);
-    if (error) {
-      toast.error('Update failed', error.message);
-    } else {
+    try {
+      await saveProductAvailability({
+        productId: product.id,
+        availabilityNote: productNotes[product.id] ?? null,
+      });
       toast.success('Saved', 'Availability note updated.');
+    } catch (err) {
+      toast.error('Update failed', err.message);
     }
   };
 
@@ -724,10 +825,14 @@ export default function AdminPortalPage() {
                     <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
                       Admin & Central Examination Authority Console
                     </h1>
-                    <Badge variant="green">Super Admin</Badge>
+                    <Badge variant={isSuperAdmin ? 'green' : 'official'}>
+                      {isSuperAdmin ? 'Super Admin' : 'Section Admin'}
+                    </Badge>
                   </div>
                   <p className="text-xs sm:text-sm text-[#9AA4B2]">
-                    Full platform CMS · RBAC · RLS-protected — manage content, pricing, enquiries, exams, users &amp; announcements.
+                    {isSuperAdmin
+                      ? 'Full platform CMS · RBAC · RLS-protected — manage content, pricing, enquiries, exams, users & announcements.'
+                      : `Scoped access · ${visibleSections.length} section(s) granted — manage only your assigned areas.`}
                   </p>
                 </div>
               </div>
@@ -749,9 +854,9 @@ export default function AdminPortalPage() {
 
         {/* Section Tabs */}
         <div className="flex flex-wrap gap-2">
-          {SECTIONS.map((s) => {
+          {visibleSections.map((s) => {
             const SIcon = s.icon;
-            const active = activeTab === s.key;
+            const active = effectiveTab === s.key;
             return (
               <button
                 key={s.key}
@@ -775,7 +880,7 @@ export default function AdminPortalPage() {
         </div>
 
         {/* ============ OVERVIEW ============ */}
-        {activeTab === 'overview' && (
+        {effectiveTab === 'overview' && (
           <div className="space-y-6">
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
               {[
@@ -854,37 +959,14 @@ export default function AdminPortalPage() {
         )}
 
         {/* ============ PLATFORM & PRICING CMS ============ */}
-        {activeTab === 'cms' && (
+        {effectiveTab === 'cms' && (
           <div className="space-y-6">
-            <div className="v-card p-6 space-y-4">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Platform Settings</p>
-                <p className="text-[11px] text-[#667085] mt-0.5">Live values stored in the platform_settings table — updated instantly across the app.</p>
+            {statusNote && (
+              <div className="rounded-xl border border-[#16C784]/30 bg-[#16C784]/[0.08] px-4 py-3 text-xs font-medium text-[#16C784]">
+                {statusNote}
               </div>
-              {settings.map((s) => (
-                <div key={s.id} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
-                  <div className="md:col-span-3">
-                    <p className="text-xs font-semibold text-white">{s.setting_key}</p>
-                    <p className="text-[11px] text-[#667085]">{s.description || 'Platform setting'}</p>
-                  </div>
-                  <div className="md:col-span-6">
-                    <input
-                      className="v-input"
-                      value={editingSetting[s.setting_key] ?? ''}
-                      onChange={(e) =>
-                        setEditingSetting((prev) => ({ ...prev, [s.setting_key]: e.target.value }))
-                      }
-                    />
-                  </div>
-                  <div className="md:col-span-3 flex justify-end">
-                    <button onClick={() => saveSetting(s)} className="v-btn-primary px-4 py-2">
-                      <Save className="h-3.5 w-3.5" /> Save
-                    </button>
-                  </div>
-                </div>
-              ))}
-              {settings.length === 0 && <p className="text-sm text-[#667085]">No platform settings loaded.</p>}
-            </div>
+            )}
+            <PlatformPricingAdmin onStatusChange={setStatusNote} />
 
             <div className="v-card p-6 space-y-4">
               <div>
@@ -1055,7 +1137,7 @@ export default function AdminPortalPage() {
         )}
 
         {/* ============ OPERATIONS QUEUE ============ */}
-        {activeTab === 'queue' && (
+        {effectiveTab === 'queue' && (
           <div className="space-y-6">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-[#C2C9D4]">Filter:</span>
@@ -1110,7 +1192,7 @@ export default function AdminPortalPage() {
         )}
 
         {/* ============ CENTRAL EXAM AUTHORITY (Phase 16) ============ */}
-        {activeTab === 'exams' && (
+        {effectiveTab === 'exams' && (
           <div className="space-y-6">
             <div className="v-card p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1239,507 +1321,509 @@ export default function AdminPortalPage() {
         )}
 
         {/* ============ PODIUM LEDGER (Phase 16) ============ */}
-        {activeTab === 'podium' && (
-          <div className="space-y-6">
-            <div className="v-card p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Podium Payout Ledger</p>
-                  <p className="text-[11px] text-[#667085] mt-0.5">
-                    Audited competition prize disbursements (competition_rewards) — server-authoritative amounts.
-                  </p>
-                </div>
-                <select
-                  className="v-input py-1.5 max-w-[240px]"
-                  value={podiumFilter || ''}
-                  onChange={(e) => loadPodium(e.target.value || null)}
-                >
-                  <option value="">All competitions</option>
-                  {podiumComps.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-2 rounded-xl bg-[#11161C] border border-white/[0.08] p-4 text-xs">
-                <div className="md:col-span-4 text-[#667085]">
-                  Competition: <span className="text-white font-semibold">{podium.competitionName}</span>
-                </div>
-                <div className="md:col-span-4 text-[#667085]">
-                  Ledger entries: <span className="text-white font-semibold">{podium.ledger.length}</span>
-                </div>
-                <div className="md:col-span-4 text-[#667085]">
-                  Total payout: <span className="text-[#16C784] font-semibold">{formatNaira((podium.ledger || []).reduce((s, r) => s + (r.prize_amount_ngn || 0), 0))}</span>
-                </div>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="text-left text-[#667085] border-b border-white/[0.07]">
-                      <th className="py-2 pr-3 font-semibold">Rank</th>
-                      <th className="py-2 pr-3 font-semibold">Student</th>
-                      <th className="py-2 pr-3 font-semibold">Institution</th>
-                      <th className="py-2 pr-3 font-semibold">Award</th>
-                      <th className="py-2 pr-3 font-semibold">Amount</th>
-                      <th className="py-2 pr-3 font-semibold">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(podium.ledger || []).map((r) => (
-                      <tr key={r.id} className="border-b border-white/[0.05]">
-                        <td className="py-2 pr-3 text-white font-semibold">{r.placement_rank || '—'}</td>
-                        <td className="py-2 pr-3 text-[#C2C9D4]">{r.display_name || '—'}</td>
-                        <td className="py-2 pr-3 text-[#C2C9D4]">{r.institution_name || '—'}</td>
-                        <td className="py-2 pr-3 text-[#C2C9D4]">{r.award_name || r.award_type || '—'}</td>
-                        <td className="py-2 pr-3 text-[#16C784] font-semibold">{formatNaira(r.prize_amount_ngn)}</td>
-                        <td className="py-2 pr-3">
-                          <Badge variant={r.status === 'disbursed' ? 'green' : 'neutral'}>{r.status}</Badge>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {(podium.ledger || []).length === 0 && (
-                  <p className="text-sm text-[#667085] py-6 text-center">No podium payouts recorded.</p>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* ============ MODERATION (Phase 16) ============ */}
-        {activeTab === 'moderation' && (
+        {effectiveTab === 'moderation' && (
           <div className="space-y-6">
-            <div className="v-card p-6 space-y-4">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Content Moderation Queue ({modQueue.length})</p>
-              <p className="text-[11px] text-[#667085]">Pending content reports — uphold or dismiss. Upholding records the resolution in the audit log.</p>
-              {modQueue.map((r) => (
-                <div key={r.id} className="rounded-xl bg-[#11161C] border border-white/[0.08] p-4 space-y-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <Badge variant="neutral">{r.target_type}</Badge>
-                        <p className="text-sm font-semibold text-white truncate">{r.reason}</p>
-                      </div>
-                      <p className="text-[11px] text-[#667085] mt-1">
-                        {r.description || 'No description'} · {r.created_at ? new Date(r.created_at).toLocaleString() : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button onClick={() => resolveContentReport(r, 'dismiss')} disabled={!!modBusy} className="v-btn-secondary px-3 py-2 text-xs">
-                        <XCircle className="h-3.5 w-3.5" /> Dismiss
-                      </button>
-                      <button onClick={() => resolveContentReport(r, 'uphold')} disabled={!!modBusy} className="v-btn-primary px-3 py-2 text-xs">
-                        <ShieldAlert className="h-3.5 w-3.5" /> Uphold
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-              {modQueue.length === 0 && (
-                <div className="text-center py-8">
-                  <ShieldCheck className="h-8 w-8 text-[#334155] mx-auto mb-2" />
-                  <p className="text-sm text-[#667085]">No pending content reports.</p>
-                </div>
-              )}
-            </div>
-            <div className="v-card p-6 space-y-4">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Announcement Moderation Queue ({annModQueue.length})</p>
-              <p className="text-[11px] text-[#667085]">
-                Pending announcement reports — upholding a report also removes the offending announcement post.
-              </p>
-              {annModQueue.map((r) => (
-                <div key={r.id} className="rounded-xl bg-[#11161C] border border-white/[0.08] p-4 space-y-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-white truncate">{r.announcement_title || 'Announcement'}</p>
-                      <p className="text-[11px] text-[#667085] mt-1">{r.reason} · {r.created_at ? new Date(r.created_at).toLocaleString() : ''}</p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button onClick={() => resolveAnnReport(r, 'dismiss')} disabled={!!modBusy} className="v-btn-secondary px-3 py-2 text-xs">
-                        <XCircle className="h-3.5 w-3.5" /> Dismiss
-                      </button>
-                      <button onClick={() => resolveAnnReport(r, 'uphold')} disabled={!!modBusy} className="v-btn-primary px-3 py-2 text-xs">
-                        <ShieldAlert className="h-3.5 w-3.5" /> Uphold &amp; Remove
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-              {annModQueue.length === 0 && (
-                <div className="text-center py-8">
-                  <ShieldCheck className="h-8 w-8 text-[#334155] mx-auto mb-2" />
-                  <p className="text-sm text-[#667085]">No pending announcement reports.</p>
-                </div>
-              )}
-            </div>
+            {statusNote && (
+              <div className="rounded-xl border border-[#16C784]/30 bg-[#16C784]/[0.08] px-4 py-3 text-xs font-medium text-[#16C784]">
+                {statusNote}
+              </div>
+            )}
+            <ModerationAdmin onStatusChange={setStatusNote} />
           </div>
         )}
 
         {/* ============ AUDIT LOGS (Phase 16) ============ */}
-        {activeTab === 'audit' && (
+        {effectiveTab === 'audit' && (
           <div className="space-y-6">
-            <div className="v-card p-6 space-y-4">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Admin Audit Log</p>
-              <p className="text-[11px] text-[#667085]">
-                Every admin action is recorded server-side — role changes, settings, FAQs, exam edits, moderation resolutions.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  onClick={() => setAuditFilter('all')}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold border transition-colors ${auditFilter === 'all' ? 'bg-[#16C784] text-[#06130D] border-[#16C784]' : 'bg-[#11161C] text-[#9AA4B2] border-white/[0.08]'}`}
-                >
-                  All ({auditLogs.length})
-                </button>
-                {['manage_platform_setting', 'manage_delivery_zone', 'manage_exam_session', 'sync_exam_calendar', 'manage_faq', 'resolve_moderation_report', 'resolve_announcement_report'].map((a) => (
-                  <button
-                    key={a}
-                    onClick={() => setAuditFilter(a)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold border transition-colors ${auditFilter === a ? 'bg-[#16C784] text-[#06130D] border-[#16C784]' : 'bg-[#11161C] text-[#9AA4B2] border-white/[0.08]'}`}
-                  >
-                    {a}
-                  </button>
-                ))}
+            {statusNote && (
+              <div className="rounded-xl border border-[#16C784]/30 bg-[#16C784]/[0.08] px-4 py-3 text-xs font-medium text-[#16C784]">
+                {statusNote}
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="text-left text-[#667085] border-b border-white/[0.07]">
-                      <th className="py-2 pr-3 font-semibold">When</th>
-                      <th className="py-2 pr-3 font-semibold">Action</th>
-                      <th className="py-2 pr-3 font-semibold">Actor</th>
-                      <th className="py-2 pr-3 font-semibold">Details</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(auditFilter === 'all' ? auditLogs : auditLogs.filter((l) => l.action === auditFilter)).map((l) => (
-                      <tr key={l.id} className="border-b border-white/[0.05] align-top">
-                        <td className="py-2 pr-3 text-[#9AA4B2] whitespace-nowrap">{l.created_at ? new Date(l.created_at).toLocaleString() : '—'}</td>
-                        <td className="py-2 pr-3">
-                          <span className="inline-flex items-center gap-1 text-[#9AA4B2] font-semibold">
-                            <ShieldAlert className="h-3 w-3" />{l.action}
-                          </span>
-                        </td>
-                        <td className="py-2 pr-3 text-[#C2C9D4]">{l.actor_email || l.actor_display_name || '—'}</td>
-                        <td className="py-2 pr-3 text-[#9AA4B2] font-mono text-[10px] break-all">
-                          {l.details ? JSON.stringify(l.details) : '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {(auditFilter === 'all' ? auditLogs : auditLogs.filter((l) => l.action === auditFilter)).length === 0 && (
-                  <p className="text-sm text-[#667085] py-6 text-center">No audit log entries.</p>
-                )}
-              </div>
-            </div>
+            )}
+            <AuditLogsAdmin onStatusChange={setStatusNote} />
           </div>
         )}
 
         {/* ============ USERS & ROLES ============ */}
-        {activeTab === 'users' && (
+        {effectiveTab === 'users' && (
           <div className="space-y-6">
-            <div className="v-card p-6 space-y-3">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Members &amp; Role Management</p>
-              <p className="text-[11px] text-[#667085]">
-                Grant or revoke platform admin roles (stored in user_roles). Role changes take effect on the member's next sign-in.
-              </p>
-              {users.map((u) => (
-                <div key={u.id} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center pb-3 border-b border-white/[0.07] last:border-0 last:pb-0">
-                  <div className="md:col-span-4 min-w-0">
-                    <p className="text-xs font-semibold text-white truncate">
-                      {u.display_name || u.full_name || u.user_id}
-                    </p>
-                    <p className="text-[11px] text-[#667085] truncate">{u.account_type || u.user_category || 'member'} · {u.user_id}</p>
-                  </div>
-                  <div className="md:col-span-4 flex flex-wrap gap-1.5">
-                    {u.roles.length === 0 ? (
-                      <span className="text-[11px] text-[#667085]">No roles</span>
-                    ) : (
-                      u.roles.map((r) => (
-                        <span key={r} className="inline-flex items-center gap-1 rounded-lg bg-[#16C784]/[0.12] border border-[#16C784]/30 text-[#16C784] text-[10px] font-semibold px-2 py-1">
-                          {roleLabel(r)}
-                          <button onClick={() => revokeRole(u, r)} className="hover:text-[#EA3943]">
-                            <XCircle className="h-3 w-3" />
-                          </button>
-                        </span>
-                      ))
-                    )}
-                  </div>
-                  <div className="md:col-span-4 flex items-center gap-2">
-                    <select
-                      className="v-input py-1.5"
-                      value={roleAssign[u.user_id] || ''}
-                      onChange={(e) => setRoleAssign((prev) => ({ ...prev, [u.user_id]: e.target.value }))}
-                    >
-                      <option value="">Assign role…</option>
-                      {ADMIN_ROLES.map((r) => (
-                        <option key={r.value} value={r.value}>
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
-                    <button onClick={() => assignRole(u)} className="v-btn-primary px-3 py-2">
-                      <UserPlus className="h-3.5 w-3.5" /> Grant
-                    </button>
-                  </div>
-                </div>
-              ))}
-              {users.length === 0 && <p className="text-sm text-[#667085]">No members loaded.</p>}
+            {statusNote && (
+              <div className="rounded-xl border border-[#16C784]/30 bg-[#16C784]/[0.08] px-4 py-3 text-xs font-medium text-[#16C784]">
+                {statusNote}
+              </div>
+            )}
+            <div className="rounded-2xl bg-[#11161C] border border-slate-800 p-5">
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { key: 'users', label: 'Users & Roles' },
+                  ...(isSuperAdmin ? [{ key: 'section_admins', label: 'Section Admins' }] : []),
+                ].map((st) => (
+                  <button
+                    key={st.key}
+                    type="button"
+                    onClick={() => setUsersSubTab(st.key)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] uppercase font-semibold transition cursor-pointer ${
+                      usersSubTab === st.key
+                        ? 'bg-[#16C784] text-[#0B0E11]'
+                        : 'bg-[#0B0E11] text-slate-400 border border-slate-800 hover:text-white'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
             </div>
+            {usersSubTab === 'users' && <UsersRolesAdmin onStatusChange={setStatusNote} />}
+            {usersSubTab === 'section_admins' && (
+              <SectionAdminsAdmin onStatusChange={setStatusNote} />
+            )}
           </div>
         )}
 
         {/* ============ ANNOUNCEMENTS ============ */}
-        {activeTab === 'tutors' && (
+        {effectiveTab === 'verifications' && (
           <div className="space-y-6">
-            <div className="v-card p-6 space-y-3">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Tutor Verification Queue</p>
-              <p className="text-[11px] text-[#667085]">
-                Manually verify tutor certificates. ATSWA tutors require AAT; ICAN tutors require AAT + ACA. Approving a tutor opens their 20-question / 45-minute qualifying test automatically.
-              </p>
-            </div>
-
-            {tutorApps.filter((t) => t.verification_status === 'pending').map((tp) => {
-              const certs = tutorCerts[tp.id] || [];
-              return (
-                <div key={tp.id} className="v-card p-5 space-y-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-1">
-                      <p className="text-sm font-bold text-white">Tutor application</p>
-                      <p className="text-[11px] text-[#667085]">
-                        Submitted {tp.created_at ? new Date(tp.created_at).toLocaleString() : '—'}
-                      </p>
-                    </div>
-                    <Badge variant="neutral">pending</Badge>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                    <div className="rounded-xl bg-[#0B0E11] border border-white/[0.08] p-3 space-y-1">
-                      <p className="font-semibold text-[#16C784]">Qualifications</p>
-                      <p className="text-[#C2C9D4]">{(tp.qualifications || []).join(', ') || '—'}</p>
-                    </div>
-                    <div className="rounded-xl bg-[#0B0E11] border border-white/[0.08] p-3 space-y-1">
-                      <p className="font-semibold text-[#16C784]">Expertise</p>
-                      <p className="text-[#C2C9D4]">{(tp.expertise || []).join(', ') || '—'}</p>
-                    </div>
-                    <div className="rounded-xl bg-[#0B0E11] border border-white/[0.08] p-3 space-y-1">
-                      <p className="font-semibold text-[#16C784]">Available hours</p>
-                      <p className="text-[#C2C9D4]">{tp.available_hours || '—'}</p>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#667085]">Certificates uploaded</p>
-                    {certs.length === 0 ? (
-                      <p className="text-xs text-[#9AA4B2]">No certificates uploaded yet.</p>
-                    ) : (
-                      certs.map((c) => (
-                        <div key={c.id} className="flex items-center justify-between gap-3 rounded-lg bg-[#0B0E11] border border-white/[0.08] px-3 py-2">
-                          <span className="text-xs text-[#C2C9D4]">
-                            <span className="font-semibold text-white">{c.certificate_type}</span> — {c.certificate_name}
-                            {c.issuing_body ? ` · ${c.issuing_body}` : ''}
-                            {c.certificate_number ? ` · #${c.certificate_number}` : ''}
-                          </span>
-                          <Badge variant={c.verification_status === 'verified' ? 'verified' : c.verification_status === 'rejected' ? 'red' : 'neutral'}>
-                            {c.verification_status}
-                          </Badge>
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="inline-flex items-center gap-2">
-                      <span className="text-[11px] text-[#9AA4B2]">Programme:</span>
-                      <select
-                        className="v-input text-xs py-1.5 w-44"
-                        value={tutorProgramme[tp.id] || 'ATSWA'}
-                        onChange={(e) => setTutorProgramme({ ...tutorProgramme, [tp.id]: e.target.value })}
-                      >
-                        <option value="ATSWA">ATSWA (requires AAT)</option>
-                        <option value="ICAN">ICAN (requires AAT + ACA)</option>
-                      </select>
-                    </div>
-                    <button
-                      onClick={() => handleTutorVerify(tp.id, 'approve')}
-                      disabled={tutorBusy === tp.id}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#16C784]/15 border border-[#16C784]/40 px-3.5 py-2 text-xs font-semibold text-[#16C784] hover:bg-[#16C784]/25 transition-colors disabled:opacity-50"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {tutorBusy === tp.id ? 'Verifying…' : 'Approve & open test'}
-                    </button>
-                    <button
-                      onClick={() => handleTutorVerify(tp.id, 'reject')}
-                      disabled={tutorBusy === tp.id}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#EA3943]/10 border border-[#EA3943]/40 px-3.5 py-2 text-xs font-semibold text-[#EA3943] hover:bg-[#EA3943]/20 transition-colors disabled:opacity-50"
-                    >
-                      <XCircle className="h-3.5 w-3.5" />
-                      Reject
-                    </button>
-                  </div>
+            {statusNote && (
+              <div className="rounded-xl border border-[#16C784]/30 bg-[#16C784]/[0.08] px-4 py-3 text-xs font-medium text-[#16C784]">
+                {statusNote}
+              </div>
+            )}
+            <div className="rounded-2xl bg-[#11161C] border border-slate-800 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-white">Verifications Hub</h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Consolidated queues for tutor certificates, advertiser evidence, and verification requests.
+                  </p>
                 </div>
-              );
-            })}
-
-            {tutorApps.filter((t) => t.verification_status !== 'pending').length > 0 && (
-              <div className="v-card p-5 space-y-3">
-                <p className="text-xs font-bold uppercase tracking-wider text-[#667085]">Recently processed</p>
-                <ul className="space-y-2">
-                  {tutorApps.filter((t) => t.verification_status !== 'pending').map((tp) => (
-                    <li key={tp.id} className="flex items-center justify-between rounded-lg bg-[#0B0E11] border border-white/[0.08] px-3 py-2">
-                      <span className="text-xs text-[#C2C9D4]">
-                        {tp.created_at ? new Date(tp.created_at).toLocaleString() : ''}
-                        {tp.qualifications?.length ? ` · ${tp.qualifications.join(', ')}` : ''}
-                      </span>
-                      <Badge variant={tp.verification_status === 'verified' ? 'verified' : 'red'}>
-                        {tp.verification_status}
-                      </Badge>
-                    </li>
-                  ))}
-                </ul>
+                <div className="flex flex-wrap gap-1.5">
+                  <span className="text-[10px] uppercase font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    {tutorApps.filter((t) => t.verification_status === 'pending').length} Tutor pending
+                  </span>
+                  <span className="text-[10px] uppercase font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    {adVerifications.length} Ad pending
+                  </span>
+                </div>
               </div>
-            )}
-
-            {tutorApps.length === 0 && (
-              <div className="v-card p-8 text-center">
-                <p className="text-sm text-[#667085]">No tutor applications in the queue.</p>
-              </div>
-            )}
-          </div>
-        )}
-
-        {activeTab === 'advertising' && (
-          <div className="space-y-6">
-            <div className="v-card p-6 space-y-3">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Advertiser Verification Queue</p>
-                <Badge variant="neutral">{adVerifications.length} pending</Badge>
-              </div>
-              <p className="text-[11px] text-[#667085]">
-                Review physical venue, ISBN and anti-piracy evidence. Approve to let advertisers book paid campaigns.
-              </p>
-            </div>
-
-            {adVerifications.length === 0 ? (
-              <div className="v-card p-8 text-center">
-                <p className="text-sm text-[#667085]">No advertiser verification requests pending.</p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {adVerifications.map((v) => (
-                  <div key={v.id} className="v-card p-5 space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="font-display text-sm font-bold text-white">
-                          {v.centre_name || 'Advertiser'}
-                        </p>
-                        <p className="text-[11px] text-[#9AA4B2]">
-                          {v.category || 'physical_centre'} ·
-                          {v.created_at ? ` ${new Date(v.created_at).toLocaleString()}` : ''}
-                        </p>
-                      </div>
-                      <Badge variant="neutral">{v.status || 'pending'}</Badge>
-                    </div>
-                    {(v.notes || v.isbn_or_publisher || v.address) && (
-                      <div className="space-y-1">
-                        {v.notes && (
-                          <p className="text-xs text-[#C2C9D4] rounded-lg bg-white/[0.03] border border-white/[0.08] p-3">
-                            {v.notes}
-                          </p>
-                        )}
-                        {(v.isbn_or_publisher || v.address) && (
-                          <p className="text-[11px] text-[#667085]">
-                            {v.isbn_or_publisher && <span>{v.isbn_or_publisher}</span>}
-                            {v.isbn_or_publisher && v.address ? ' · ' : ''}
-                            {v.address && <span>{v.address}</span>}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        onClick={() => handleAdVerify(v.id, true)}
-                        disabled={adBusy === v.id}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#16C784]/15 border border-[#16C784]/40 px-3.5 py-2 text-xs font-semibold text-[#16C784] hover:bg-[#16C784]/25 transition-colors disabled:opacity-50"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        {adBusy === v.id ? 'Processing…' : 'Approve & verify'}
-                      </button>
-                      <button
-                        onClick={() => handleAdVerify(v.id, false)}
-                        disabled={adBusy === v.id}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#EA3943]/10 border border-[#EA3943]/40 px-3.5 py-2 text-xs font-semibold text-[#EA3943] hover:bg-[#EA3943]/20 transition-colors disabled:opacity-50"
-                      >
-                        <XCircle className="h-3.5 w-3.5" />
-                        Reject
-                      </button>
-                    </div>
-                  </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { key: 'all', label: 'All Queue' },
+                  { key: 'tutors', label: 'Tutor Verification' },
+                  { key: 'ad', label: 'Ad Verification' },
+                  { key: 'requests', label: 'Verification Requests' },
+                ].map((st) => (
+                  <button
+                    key={st.key}
+                    type="button"
+                    onClick={() => setVerifSubTab(st.key)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] uppercase font-semibold transition cursor-pointer ${
+                      verifSubTab === st.key
+                        ? 'bg-[#16C784] text-[#0B0E11]'
+                        : 'bg-[#0B0E11] text-slate-400 border border-slate-800 hover:text-white'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
                 ))}
               </div>
+            </div>
+
+            {(verifSubTab === 'all' || verifSubTab === 'tutors') && (
+              <div className="space-y-6">
+                <div className="v-card p-6 space-y-3">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Tutor Verification Queue</p>
+                  <p className="text-[11px] text-[#667085]">
+                    Manually verify tutor certificates. ATSWA tutors require AAT; ICAN tutors require AAT + ACA. Approving a tutor opens their 20-question / 45-minute qualifying test automatically.
+                  </p>
+                </div>
+
+                {tutorApps.filter((t) => t.verification_status === 'pending').map((tp) => {
+                  const certs = tutorCerts[tp.id] || [];
+                  return (
+                    <div key={tp.id} className="v-card p-5 space-y-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <p className="text-sm font-bold text-white">Tutor application</p>
+                          <p className="text-[11px] text-[#667085]">
+                            Submitted {tp.created_at ? new Date(tp.created_at).toLocaleString() : '—'}
+                          </p>
+                        </div>
+                        <Badge variant="neutral">pending</Badge>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                        <div className="rounded-xl bg-[#0B0E11] border border-white/[0.08] p-3 space-y-1">
+                          <p className="font-semibold text-[#16C784]">Qualifications</p>
+                          <p className="text-[#C2C9D4]">{(tp.qualifications || []).join(', ') || '—'}</p>
+                        </div>
+                        <div className="rounded-xl bg-[#0B0E11] border border-white/[0.08] p-3 space-y-1">
+                          <p className="font-semibold text-[#16C784]">Expertise</p>
+                          <p className="text-[#C2C9D4]">{(tp.expertise || []).join(', ') || '—'}</p>
+                        </div>
+                        <div className="rounded-xl bg-[#0B0E11] border border-white/[0.08] p-3 space-y-1">
+                          <p className="font-semibold text-[#16C784]">Available hours</p>
+                          <p className="text-[#C2C9D4]">{tp.available_hours || '—'}</p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-[#667085]">Certificates uploaded</p>
+                        {certs.length === 0 ? (
+                          <p className="text-xs text-[#9AA4B2]">No certificates uploaded yet.</p>
+                        ) : (
+                          certs.map((c) => (
+                            <div key={c.id} className="flex items-center justify-between gap-3 rounded-lg bg-[#0B0E11] border border-white/[0.08] px-3 py-2">
+                              <span className="text-xs text-[#C2C9D4]">
+                                <span className="font-semibold text-white">{c.certificate_type}</span> — {c.certificate_name}
+                                {c.issuing_body ? ` · ${c.issuing_body}` : ''}
+                                {c.certificate_number ? ` · #${c.certificate_number}` : ''}
+                              </span>
+                              <Badge variant={c.verification_status === 'verified' ? 'verified' : c.verification_status === 'rejected' ? 'red' : 'neutral'}>
+                                {c.verification_status}
+                              </Badge>
+                            </div>
+                          ))
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex items-center gap-2">
+                          <span className="text-[11px] text-[#9AA4B2]">Programme:</span>
+                          <select
+                            className="v-input text-xs py-1.5 w-44"
+                            value={tutorProgramme[tp.id] || 'ATSWA'}
+                            onChange={(e) => setTutorProgramme({ ...tutorProgramme, [tp.id]: e.target.value })}
+                          >
+                            <option value="ATSWA">ATSWA (requires AAT)</option>
+                            <option value="ICAN">ICAN (requires AAT + ACA)</option>
+                          </select>
+                        </div>
+                        <button
+                          onClick={() => handleTutorVerify(tp.id, 'approve')}
+                          disabled={tutorBusy === tp.id}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#16C784]/15 border border-[#16C784]/40 px-3.5 py-2 text-xs font-semibold text-[#16C784] hover:bg-[#16C784]/25 transition-colors disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          {tutorBusy === tp.id ? 'Verifying…' : 'Approve & open test'}
+                        </button>
+                        <button
+                          onClick={() => handleTutorVerify(tp.id, 'reject')}
+                          disabled={tutorBusy === tp.id}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#EA3943]/10 border border-[#EA3943]/40 px-3.5 py-2 text-xs font-semibold text-[#EA3943] hover:bg-[#EA3943]/20 transition-colors disabled:opacity-50"
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {tutorApps.filter((t) => t.verification_status !== 'pending').length > 0 && (
+                  <div className="v-card p-5 space-y-3">
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#667085]">Recently processed</p>
+                    <ul className="space-y-2">
+                      {tutorApps.filter((t) => t.verification_status !== 'pending').map((tp) => (
+                        <li key={tp.id} className="flex items-center justify-between rounded-lg bg-[#0B0E11] border border-white/[0.08] px-3 py-2">
+                          <span className="text-xs text-[#C2C9D4]">
+                            {tp.created_at ? new Date(tp.created_at).toLocaleString() : ''}
+                            {tp.qualifications?.length ? ` · ${tp.qualifications.join(', ')}` : ''}
+                          </span>
+                          <Badge variant={tp.verification_status === 'verified' ? 'verified' : 'red'}>
+                            {tp.verification_status}
+                          </Badge>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {tutorApps.length === 0 && (
+                  <div className="v-card p-8 text-center">
+                    <p className="text-sm text-[#667085]">No tutor applications in the queue.</p>
+                  </div>
+                )}
+              </div>
             )}
 
-            <div className="v-card p-6 space-y-3">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Live Active Campaigns</p>
-              <p className="text-[11px] text-[#667085]">{adCampaigns.length} active sponsored campaign(s).</p>
-              {adCampaigns.length === 0 ? (
-                <p className="text-sm text-[#667085]">No active campaigns.</p>
-              ) : (
-                <ul className="space-y-2">
-                  {adCampaigns.map((c) => (
-                    <li key={c.id} className="flex items-center justify-between rounded-lg bg-[#0B0E11] border border-white/[0.08] px-3 py-2">
-                      <span className="text-xs text-[#C2C9D4]">
-                        {c.campaign_name} · {c.weeks}w · {c.placement_count} slot(s)
-                      </span>
-                      <Badge variant="green">active</Badge>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            {(verifSubTab === 'all' || verifSubTab === 'ad') && (
+              <div className="space-y-6">
+                <div className="v-card p-6 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Advertiser Verification Queue</p>
+                    <Badge variant="neutral">{adVerifications.length} pending</Badge>
+                  </div>
+                  <p className="text-[11px] text-[#667085]">
+                    Review physical venue, ISBN and anti-piracy evidence. Approve to let advertisers book paid campaigns.
+                  </p>
+                </div>
+
+                {adVerifications.length === 0 ? (
+                  <div className="v-card p-8 text-center">
+                    <p className="text-sm text-[#667085]">No advertiser verification requests pending.</p>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {adVerifications.map((v) => (
+                      <div key={v.id} className="v-card p-5 space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="font-display text-sm font-bold text-white">
+                              {v.centre_name || 'Advertiser'}
+                            </p>
+                            <p className="text-[11px] text-[#9AA4B2]">
+                              {v.category || 'physical_centre'} ·
+                              {v.created_at ? ` ${new Date(v.created_at).toLocaleString()}` : ''}
+                            </p>
+                          </div>
+                          <Badge variant="neutral">{v.status || 'pending'}</Badge>
+                        </div>
+                        {(v.notes || v.isbn_or_publisher || v.address) && (
+                          <div className="space-y-1">
+                            {v.notes && (
+                              <p className="text-xs text-[#C2C9D4] rounded-lg bg-white/[0.03] border border-white/[0.08] p-3">
+                                {v.notes}
+                              </p>
+                            )}
+                            {(v.isbn_or_publisher || v.address) && (
+                              <p className="text-[11px] text-[#667085]">
+                                {v.isbn_or_publisher && <span>{v.isbn_or_publisher}</span>}
+                                {v.isbn_or_publisher && v.address ? ' · ' : ''}
+                                {v.address && <span>{v.address}</span>}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            onClick={() => handleAdVerify(v.id, true)}
+                            disabled={adBusy === v.id}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#16C784]/15 border border-[#16C784]/40 px-3.5 py-2 text-xs font-semibold text-[#16C784] hover:bg-[#16C784]/25 transition-colors disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            {adBusy === v.id ? 'Processing…' : 'Approve & verify'}
+                          </button>
+                          <button
+                            onClick={() => handleAdVerify(v.id, false)}
+                            disabled={adBusy === v.id}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#EA3943]/10 border border-[#EA3943]/40 px-3.5 py-2 text-xs font-semibold text-[#EA3943] hover:bg-[#EA3943]/20 transition-colors disabled:opacity-50"
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            Reject
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="v-card p-6 space-y-3">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Live Active Campaigns</p>
+                  <p className="text-[11px] text-[#667085]">{adCampaigns.length} active sponsored campaign(s).</p>
+                  {adCampaigns.length === 0 ? (
+                    <p className="text-sm text-[#667085]">No active campaigns.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {adCampaigns.map((c) => (
+                        <li key={c.id} className="flex items-center justify-between rounded-lg bg-[#0B0E11] border border-white/[0.08] px-3 py-2">
+                          <span className="text-xs text-[#C2C9D4]">
+                            {c.campaign_name} · {c.weeks}w · {c.placement_count} slot(s)
+                          </span>
+                          <Badge variant="green">active</Badge>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {(verifSubTab === 'all' || verifSubTab === 'requests') && (
+              <VerificationQueuesAdmin onStatusChange={setStatusNote} />
+            )}
           </div>
         )}
 
-        {activeTab === 'announcements' && (
+        {effectiveTab === 'announcements' && (
           <div className="space-y-6">
-            <div className="v-card p-6 space-y-3">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Announcement Posts</p>
-              <p className="text-[11px] text-[#667085]">Publish or unpublish official announcements (announcement_posts table).</p>
-              {announcements.map((a) => (
-                <div key={a.id} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center pb-3 border-b border-white/[0.07] last:border-0 last:pb-0">
-                  <div className="md:col-span-6 min-w-0">
-                    <p className="text-xs font-semibold text-white truncate">{a.title}</p>
-                    <p className="text-[11px] text-[#667085]">
-                      {a.category || 'announcement'} · {a.audience || 'all'} · {a.created_at ? new Date(a.created_at).toLocaleDateString() : ''}
+            {statusNote && (
+              <div className="rounded-xl border border-[#16C784]/30 bg-[#16C784]/[0.08] px-4 py-3 text-xs font-medium text-[#16C784]">
+                {statusNote}
+              </div>
+            )}
+            <div className="rounded-2xl bg-[#11161C] border border-slate-800 p-5">
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { key: 'announcements', label: 'Announcements' },
+                  { key: 'opportunities', label: 'Opportunities & PRO' },
+                ].map((st) => (
+                  <button
+                    key={st.key}
+                    type="button"
+                    onClick={() => setAnnSubTab(st.key)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] uppercase font-semibold transition cursor-pointer ${
+                      annSubTab === st.key
+                        ? 'bg-[#16C784] text-[#0B0E11]'
+                        : 'bg-[#0B0E11] text-slate-400 border border-slate-800 hover:text-white'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {annSubTab === 'announcements' && <AnnouncementsAdmin onStatusChange={setStatusNote} />}
+            {annSubTab === 'opportunities' && <OpportunitiesProAdmin onStatusChange={setStatusNote} />}
+          </div>
+        )}
+
+        {effectiveTab === 'competitions' && (
+          <div className="space-y-6">
+            {statusNote && (
+              <div className="rounded-xl border border-[#16C784]/30 bg-[#16C784]/[0.08] px-4 py-3 text-xs font-medium text-[#16C784]">
+                {statusNote}
+              </div>
+            )}
+            <div className="rounded-2xl bg-[#11161C] border border-slate-800 p-5">
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { key: 'competitions', label: 'Competitions' },
+                  { key: 'podium', label: 'Podium Ledger' },
+                ].map((st) => (
+                  <button
+                    key={st.key}
+                    type="button"
+                    onClick={() => setCompSubTab(st.key)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] uppercase font-semibold transition cursor-pointer ${
+                      compSubTab === st.key
+                        ? 'bg-[#16C784] text-[#0B0E11]'
+                        : 'bg-[#0B0E11] text-slate-400 border border-slate-800 hover:text-white'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {compSubTab === 'competitions' && <CompetitionsAdmin onStatusChange={setStatusNote} />}
+            {compSubTab === 'podium' && (
+              <div className="v-card p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#16C784]">Podium Payout Ledger</p>
+                    <p className="text-[11px] text-[#667085] mt-0.5">
+                      Audited competition prize disbursements (competition_rewards) — server-authoritative amounts.
                     </p>
                   </div>
-                  <div className="md:col-span-3">
-                    <Badge variant={a.status === 'published' ? 'green' : 'neutral'}>
-                      {a.status === 'published' ? 'Published' : a.status || 'Draft'}
-                    </Badge>
+                  <select
+                    className="v-input py-1.5 max-w-[240px]"
+                    value={podiumFilter || ''}
+                    onChange={(e) => loadPodium(e.target.value || null)}
+                  >
+                    <option value="">All competitions</option>
+                    {podiumComps.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2 rounded-xl bg-[#11161C] border border-white/[0.08] p-4 text-xs">
+                  <div className="md:col-span-4 text-[#667085]">
+                    Competition: <span className="text-white font-semibold">{podium.competitionName}</span>
                   </div>
-                  <div className="md:col-span-3 flex justify-end">
-                    <button
-                      onClick={() => toggleAnnouncementStatus(a)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold border transition-colors ${
-                        a.status === 'published'
-                          ? 'border-[#EA3943]/40 text-[#EA3943] bg-[#EA3943]/[0.08]'
-                          : 'border-[#16C784]/40 text-[#16C784] bg-[#16C784]/[0.08]'
-                      }`}
-                    >
-                      {a.status === 'published' ? <XCircle className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                      {a.status === 'published' ? 'Unpublish' : 'Publish'}
-                    </button>
+                  <div className="md:col-span-4 text-[#667085]">
+                    Ledger entries: <span className="text-white font-semibold">{podium.ledger.length}</span>
+                  </div>
+                  <div className="md:col-span-4 text-[#667085]">
+                    Total payout: <span className="text-[#16C784] font-semibold">{formatNaira((podium.ledger || []).reduce((s, r) => s + (r.prize_amount_ngn || 0), 0))}</span>
                   </div>
                 </div>
-              ))}
-              {announcements.length === 0 && <p className="text-sm text-[#667085]">No announcements loaded.</p>}
-            </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-left text-[#667085] border-b border-white/[0.07]">
+                        <th className="py-2 pr-3 font-semibold">Rank</th>
+                        <th className="py-2 pr-3 font-semibold">Student</th>
+                        <th className="py-2 pr-3 font-semibold">Institution</th>
+                        <th className="py-2 pr-3 font-semibold">Award</th>
+                        <th className="py-2 pr-3 font-semibold">Amount</th>
+                        <th className="py-2 pr-3 font-semibold">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(podium.ledger || []).map((r) => (
+                        <tr key={r.id} className="border-b border-white/[0.05]">
+                          <td className="py-2 pr-3 text-white font-semibold">{r.placement_rank || '—'}</td>
+                          <td className="py-2 pr-3 text-[#C2C9D4]">{r.display_name || '—'}</td>
+                          <td className="py-2 pr-3 text-[#C2C9D4]">{r.institution_name || '—'}</td>
+                          <td className="py-2 pr-3 text-[#C2C9D4]">{r.award_name || r.award_type || '—'}</td>
+                          <td className="py-2 pr-3 text-[#16C784] font-semibold">{formatNaira(r.prize_amount_ngn)}</td>
+                          <td className="py-2 pr-3">
+                            <Badge variant={r.status === 'disbursed' ? 'green' : 'neutral'}>{r.status}</Badge>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {(podium.ledger || []).length === 0 && (
+                    <p className="text-sm text-[#667085] py-6 text-center">No podium payouts recorded.</p>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {activeTab === 'competitions' && <CompetitionAdminPage />}
-        {activeTab === 'opportunities' && <OpportunitiesAdminPage />}
+        {/* Phase 18: must-change-password prompt */}
+        {profile?.must_change_password && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+            <div className="w-full max-w-md rounded-2xl bg-[#11161C] border border-amber-500/40 p-6 space-y-4 shadow-2xl">
+              <div className="flex items-center gap-2.5">
+                <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                  <KeyRound className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-white">Set a new password</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Your administrator account was provisioned with a temporary password. Set a new one to continue.
+                  </p>
+                </div>
+              </div>
+              <form onSubmit={handlePasswordChange} className="space-y-3">
+                <div>
+                  <label className="v-label">New password</label>
+                  <input
+                    type="password"
+                    autoFocus
+                    className="v-input py-2"
+                    placeholder="At least 8 characters"
+                    value={pwModal.value}
+                    onChange={(e) => setPwModal((p) => ({ ...p, value: e.target.value, error: '' }))}
+                  />
+                </div>
+                {pwModal.error && (
+                  <p className="text-xs text-rose-300">{pwModal.error}</p>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSignOutClick}
+                    className="v-btn-secondary px-4 py-2 text-xs"
+                  >
+                    Sign out
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={pwModal.busy}
+                    className="v-btn-primary px-4 py-2 text-xs"
+                  >
+                    {pwModal.busy ? 'Updating…' : 'Update password'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
 
         <div className="text-center">
           <p className="text-[11px] text-[#667085]">

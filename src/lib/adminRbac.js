@@ -40,11 +40,24 @@ export async function checkAdminRole(role) {
 
 /* ---------------- CMS: platform settings ---------------- */
 
-/** Upsert a single platform setting (setting_value is JSON — pass number/string/bool). */
-export async function savePlatformSetting(settingKey, settingValue) {
+/** Upsert a single platform setting (setting_value is JSON — pass number/string/bool).
+ *  Optional description is persisted to the description column. */
+export async function savePlatformSetting(settingKey, settingValue, description = null) {
   return rpc('manage_platform_setting', {
     p_setting_key: settingKey,
     p_setting_value: settingValue ?? null,
+    p_description: description ?? null,
+  });
+}
+
+/** Toggle a product's availability and/or set its availability note (products table).
+ *  Goes through a SECURITY DEFINER RPC so admins of any role can update it
+ *  without hitting the row-level-security policy on the products table. */
+export async function saveProductAvailability({ productId, isAvailable = null, availabilityNote = null }) {
+  return rpc('manage_product_availability', {
+    p_product_id: productId,
+    p_is_available: isAvailable,
+    p_availability_note: availabilityNote,
   });
 }
 
@@ -154,4 +167,62 @@ export async function resolveAnnouncementReport(reportId, action, notes = '') {
 export async function fetchAdminAuditLogs(limit = 100, offset = 0) {
   const data = await rpc('fetch_admin_audit_logs', { p_limit: limit, p_offset: offset });
   return data?.logs ?? [];
+}
+
+/* ---------------- Phase 18: Per-section admin accounts ---------------- */
+
+// Canonical section keys for section-scoped access control. These map to the
+// Admin Portal tabs (see SECTIONS in AdminPortalPage.jsx).
+export const ADMIN_SECTIONS = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'cms', label: 'Platform & Pricing CMS' },
+  { key: 'queue', label: 'Operations Queue' },
+  { key: 'verifications_hub', label: 'Verifications Hub' },
+  { key: 'exams', label: 'Examination Authority' },
+  { key: 'competitions_podium', label: 'Competitions & Podium' },
+  { key: 'moderation', label: 'Moderation' },
+  { key: 'audit', label: 'Audit Logs' },
+  { key: 'users', label: 'Users & Roles' },
+  { key: 'comms_opportunities', label: 'Announcements & PRO' },
+];
+
+/** Invoke the manage-section-admin Edge Function.
+ *  Actions: 'create' | 'update_credentials' | 'assign_sections' | 'toggle_section'.
+ *  The caller's JWT is sent automatically; the function re-verifies super admin. */
+export async function manageSectionAdmin(action, payload = {}) {
+  const { data, error } = await supabase.functions.invoke('manage-section-admin', {
+    body: { action, ...payload },
+  });
+  if (error) {
+    throw new Error(error.message || `Could not run manage-section-admin (${action}).`);
+  }
+  if (data?.error) throw new Error(data.error);
+  return data;
+}
+
+/** Fetch every section assignment row visible to the caller.
+ *  Super admins see all rows (RLS); section admins see only their own. */
+export async function fetchAdminSectionAssignments() {
+  const { data, error } = await supabase
+    .from('admin_section_assignments')
+    .select('id, user_id, profile_id, email, section_key, active, assigned_by, created_at, updated_at')
+    .order('email', { ascending: true });
+  if (error) throw new Error(error.message);
+  return Array.isArray(data) ? data : [];
+}
+
+/** Fetch the active section keys assigned to the current user.
+ *  Only meaningful for section admins — super admins are handled by the caller
+ *  (they implicitly hold every section). */
+export async function fetchMySectionKeys() {
+  const { data: sessionData } = await supabase.auth.getSession();
+  const uid = sessionData?.session?.user?.id;
+  if (!uid) return [];
+  const { data, error } = await supabase
+    .from('admin_section_assignments')
+    .select('section_key')
+    .eq('user_id', uid)
+    .eq('active', true);
+  if (error) return [];
+  return (data || []).map((r) => r.section_key);
 }

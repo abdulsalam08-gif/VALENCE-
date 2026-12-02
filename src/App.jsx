@@ -11,6 +11,7 @@ const AboutPage = lazy(() => import('./pages/AboutPage'));
 const ProgrammesPage = lazy(() => import('./pages/ProgrammesPage'));
 const AtswaPage = lazy(() => import('./pages/AtswaPage'));
 const IcanPage = lazy(() => import('./pages/IcanPage'));
+const ExemptionPage = lazy(() => import('./pages/ExemptionPage'));
 const OtherBodiesPage = lazy(() => import('./pages/OtherBodiesPage'));
 const ServicesPage = lazy(() => import('./pages/ServicesPage'));
 const StudyMaterialsPage = lazy(() => import('./pages/StudyMaterialsPage'));
@@ -54,6 +55,7 @@ export default function App() {
                 <Route path="/programmes/atswa" element={<AtswaPage />} />
                 <Route path="/programmes/ican" element={<IcanPage />} />
                 <Route path="/programmes/ican/:levelSlug" element={<IcanPage />} />
+                <Route path="/exemption" element={<ExemptionPage />} />
                 <Route path="/programmes/other" element={<OtherBodiesPage />} />
                 <Route path="/programmes/other/:bodyId" element={<OtherBodiesPage />} />
                 <Route path="/services" element={<ServicesPage />} />

@@ -1,0 +1,477 @@
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF NOT public.can_view_announcement(p_id) THEN
+    RETURN jsonb_build_object('error', 'Announcement not found or not visible.');
+  END IF;
+  IF p_reason IS NULL OR length(trim(p_reason)) < 3 THEN
+    RETURN jsonb_build_object('error', 'A reason of at least 3 characters is required.');
+  END IF;
+  INSERT INTO public.announcement_reports (announcement_id, reporter_profile_id, reason, status)
+  VALUES (p_id, v_profile_id, trim(p_reason), 'pending')
+  RETURNING id INTO v_report;
+  RETURN jsonb_build_object('status', 'reported', 'report_id', v_report, 'message', 'Your report has been submitted for moderation.');
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.share_announcement(p_id uuid, p_shared_to text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_profile_id uuid;
+  v_share uuid;
+BEGIN
+  SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1;
+  IF v_profile_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Profile not found for this account.');
+  END IF;
+  IF NOT public.can_view_announcement(p_id) THEN
+    RETURN jsonb_build_object('error', 'Announcement not found or not visible.');
+  END IF;
+  INSERT INTO public.announcement_shares (announcement_id, profile_id, shared_to)
+  VALUES (p_id, v_profile_id, p_shared_to)
+  RETURNING id INTO v_share;
+  RETURN jsonb_build_object('status', 'shared', 'share_id', v_share, 'announcement_id', p_id);
+END;
+$function$;
+
+-- ============================================================================
+-- SECTION 6: COMPETITION FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.manage_competition(p_competition_id uuid DEFAULT NULL::uuid, p_name text DEFAULT NULL::text, p_description text DEFAULT NULL::text, p_division text DEFAULT NULL::text, p_status text DEFAULT NULL::text, p_duration_minutes integer DEFAULT NULL::integer, p_registration_closes timestamp with time zone DEFAULT NULL::timestamp with time zone, p_exam_starts timestamp with time zone DEFAULT NULL::timestamp with time zone, p_exam_ends timestamp with time zone DEFAULT NULL::timestamp with time zone)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_id uuid;
+BEGIN
+  IF p_competition_id IS NOT NULL THEN
+    UPDATE public.competitions c
+    SET name = COALESCE(p_name, c.name),
+        description = COALESCE(p_description, c.description),
+        division = COALESCE(p_division, c.division),
+        status = COALESCE(p_status, c.status),
+        duration_minutes = COALESCE(p_duration_minutes, c.duration_minutes),
+        registration_closes = COALESCE(p_registration_closes, c.registration_closes),
+        exam_starts = COALESCE(p_exam_starts, c.exam_starts),
+        exam_ends = COALESCE(p_exam_ends, c.exam_ends)
+    WHERE c.id = p_competition_id
+    RETURNING id INTO v_id;
+  ELSE
+    INSERT INTO public.competitions (name, description, division, status, duration_minutes, registration_closes, exam_starts, exam_ends, created_by)
+    VALUES (p_name, p_description, p_division, COALESCE(p_status, 'draft'), COALESCE(p_duration_minutes, 60), p_registration_closes, p_exam_starts, p_exam_ends,
+      (SELECT id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1))
+    RETURNING id INTO v_id;
+  END IF;
+  RETURN jsonb_build_object('status', 'ok', 'competition_id', v_id, 'message', 'Competition saved');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.add_competition_round(p_competition_id uuid, p_round_name text, p_round_number integer, p_start_time timestamp with time zone, p_end_time timestamp with time zone, p_description text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_id uuid;
+BEGIN
+  INSERT INTO public.competition_rounds (competition_id, round_name, round_number, start_time, end_time, description)
+  VALUES (p_competition_id, p_round_name, p_round_number, p_start_time, p_end_time, p_description)
+  RETURNING id INTO v_id;
+  RETURN jsonb_build_object('status', 'ok', 'round_id', v_id, 'message', 'Round added');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.add_question(p_bank_id uuid, p_question_text text, p_marks integer, p_difficulty text, p_syllabus_reference text DEFAULT NULL::text, p_options jsonb DEFAULT '[]'::jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_q_id uuid;
+  v_opt jsonb;
+BEGIN
+  INSERT INTO public.competition_questions (question_bank_id, question_text, question_type, marks, difficulty, syllabus_reference, academic_reviewed)
+  VALUES (p_bank_id, p_question_text, 'mcq', p_marks, p_difficulty, p_syllabus_reference, true)
+  RETURNING id INTO v_q_id;
+  FOR v_opt IN SELECT * FROM jsonb_array_elements(p_options) LOOP
+    INSERT INTO public.competition_options (question_id, option_text, is_correct, option_order)
+    VALUES (v_q_id, v_opt ->> 'text', (v_opt ->> 'is_correct')::boolean, COALESCE((v_opt ->> 'order')::int, 1));
+  END LOOP;
+  RETURN jsonb_build_object('status', 'ok', 'question_id', v_q_id, 'message', 'Question added');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.start_attempt(p_competition_id uuid, p_profile_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_attempt_id uuid;
+  v_duration int;
+  v_reg_id uuid;
+  v_team_id uuid;
+BEGIN
+  SELECT c.duration_minutes, r.id INTO v_duration, v_reg_id
+  FROM public.competitions c
+  JOIN public.competition_registrations r ON r.competition_id = c.id
+  WHERE c.id = p_competition_id AND r.profile_id = p_profile_id AND r.status = 'registered'
+  LIMIT 1;
+  IF v_reg_id IS NULL THEN
+    RETURN jsonb_build_object('error', 'Registration not found for this competitor');
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.competition_attempts a
+             WHERE a.competition_id = p_competition_id AND a.profile_id = p_profile_id AND a.status IN ('in_progress', 'submitted')) THEN
+    RETURN jsonb_build_object('error', 'An attempt is already open for this competitor');
+  END IF;
+  SELECT t.team_id INTO v_team_id FROM public.competition_registrations t WHERE t.id = v_reg_id;
+  INSERT INTO public.competition_attempts (competition_id, profile_id, team_id, started_at, time_remaining_seconds, status)
+  VALUES (p_competition_id, p_profile_id, v_team_id, now(), v_duration * 60, 'in_progress')
+  RETURNING id INTO v_attempt_id;
+  RETURN jsonb_build_object('status', 'ok', 'attempt_id', v_attempt_id, 'time_remaining_seconds', v_duration * 60);
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.submit_attempt(p_attempt_id uuid, p_answers jsonb DEFAULT '[]'::jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_attempt record;
+  v_total int := 0;
+  v_total_marks int;
+  v_marked int := 0;
+  v_result_id uuid;
+  v_correct boolean;
+  v_row record;
+BEGIN
+  SELECT a.* INTO v_attempt FROM public.competition_attempts a WHERE a.id = p_attempt_id;
+  IF v_attempt IS NULL THEN
+    RETURN jsonb_build_object('error', 'Attempt not found');
+  END IF;
+  IF v_attempt.status = 'submitted' THEN
+    RETURN jsonb_build_object('error', 'Attempt already submitted');
+  END IF;
+  UPDATE public.competition_attempts
+  SET status = 'submitted', submitted_at = now(), time_remaining_seconds = 0
+  WHERE id = p_attempt_id;
+
+  FOR v_row IN
+    SELECT (elem ->> 'question_id')::uuid AS q_id, (elem ->> 'option_id')::uuid AS opt_id
+    FROM jsonb_array_elements(p_answers) elem
+  LOOP
+    SELECT o.is_correct INTO v_correct
+    FROM public.competition_options o
+    WHERE o.id = v_row.opt_id AND o.question_id = v_row.q_id;
+    IF v_correct = true THEN
+      SELECT q.marks INTO v_total_marks FROM public.competition_questions q WHERE q.id = v_row.q_id;
+      v_total := v_total + v_total_marks;
+      v_marked := v_marked + 1;
+    END IF;
+  END LOOP;
+
+  INSERT INTO public.competition_results (competition_id, attempt_id, profile_id, total_score, status)
+  VALUES (v_attempt.competition_id, p_attempt_id, v_attempt.profile_id, v_total, 'pending')
+  RETURNING id INTO v_result_id;
+
+  INSERT INTO public.competition_leaderboards (competition_id, profile_id, team_id, institution_id, score, leaderboard_type, verified)
+  SELECT v_attempt.competition_id, v_attempt.profile_id, v_attempt.team_id,
+         (SELECT t.institution_id FROM public.competition_teams t WHERE t.id = v_attempt.team_id),
+         v_total, 'individual', false
+  ON CONFLICT (competition_id, profile_id, leaderboard_type)
+  DO UPDATE SET score = EXCLUDED.score;
+
+  RETURN jsonb_build_object('status', 'ok', 'result_id', v_result_id, 'total_score', v_total,
+                            'auto_marked_questions', v_marked, 'message', 'Attempt submitted and auto-marked');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_attempt_questions(p_attempt_id uuid)
+ RETURNS jsonb
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  WITH a AS (SELECT competition_id FROM public.competition_attempts WHERE id = p_attempt_id)
+  SELECT jsonb_agg(jsonb_build_object(
+      'id', q.id, 'question_text', q.question_text, 'question_type', q.question_type, 'marks', q.marks,
+      'difficulty', q.difficulty,
+      'options', (SELECT jsonb_agg(jsonb_build_object('id', o.id, 'text', o.option_text, 'order', o.option_order) ORDER BY o.option_order)
+                  FROM public.competition_options o WHERE o.question_id = q.id)
+  ))
+  FROM public.competition_questions q
+  WHERE q.question_bank_id IN (SELECT b.id FROM public.competition_question_banks b WHERE b.competition_id = (SELECT competition_id FROM a));
+$function$;
+
+CREATE OR REPLACE FUNCTION public.approve_result(p_result_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_result record;
+  v_rank int;
+  v_admin uuid;
+  v_reward_id uuid;
+  v_amount int;
+BEGIN
+  SELECT r.* INTO v_result FROM public.competition_results r WHERE r.id = p_result_id;
+  IF v_result IS NULL THEN
+    RETURN jsonb_build_object('error', 'Result not found');
+  END IF;
+  IF v_result.status = 'approved' THEN
+    RETURN jsonb_build_object('error', 'Result already approved');
+  END IF;
+  v_admin := auth.uid();
+  UPDATE public.competition_results
+  SET status = 'approved', approved_by = v_admin, approved_at = now(),
+      rank_position = COALESCE((
+        SELECT count(*) + 1 FROM public.competition_results r2
+        WHERE r2.competition_id = v_result.competition_id AND r2.status = 'approved'
+          AND (r2.total_score > v_result.total_score OR (r2.total_score = v_result.total_score AND r2.id < v_result.id))
+      ), 1)
+  WHERE id = p_result_id
+  RETURNING rank_position INTO v_rank;
+
+  INSERT INTO public.competition_leaderboards (competition_id, profile_id, team_id, institution_id, score, rank_position, leaderboard_type, verified)
+  SELECT v_result.competition_id, v_result.profile_id,
+         (SELECT team_id FROM public.competition_attempts a WHERE a.id = v_result.attempt_id),
+         (SELECT t.institution_id FROM public.competition_teams t WHERE t.id = (SELECT team_id FROM public.competition_attempts a WHERE a.id = v_result.attempt_id)),
+         v_result.total_score, v_rank, 'individual', true
+  ON CONFLICT (competition_id, profile_id, leaderboard_type)
+  DO UPDATE SET score = EXCLUDED.score, rank_position = EXCLUDED.rank_position, verified = true;
+
+  IF v_rank BETWEEN 1 AND 3 THEN
+    CASE v_rank
+      WHEN 1 THEN SELECT setting_value::int INTO v_amount FROM public.platform_settings WHERE setting_key = 'competition_first_prize';
+      WHEN 2 THEN SELECT setting_value::int INTO v_amount FROM public.platform_settings WHERE setting_key = 'competition_second_prize';
+      ELSE   SELECT setting_value::int INTO v_amount FROM public.platform_settings WHERE setting_key = 'competition_third_prize';
+    END CASE;
+    INSERT INTO public.competition_rewards (competition_id, profile_id, institution_id, placement_rank, prize_amount_ngn, audited_by)
+    SELECT v_result.competition_id, v_result.profile_id,
+           (SELECT t.institution_id FROM public.competition_teams t WHERE t.id = (SELECT team_id FROM public.competition_attempts a WHERE a.id = v_result.attempt_id)),
+           v_rank, v_amount, v_admin
+    ON CONFLICT (competition_id, placement_rank) DO NOTHING
+    RETURNING id INTO v_reward_id;
+    INSERT INTO public.competition_awards (competition_id, profile_id, institution_id, award_name, award_type, prize_amount_ngn, rank_position, awarded_at)
+    SELECT v_result.competition_id, v_result.profile_id,
+           (SELECT t.institution_id FROM public.competition_teams t WHERE t.id = (SELECT team_id FROM public.competition_attempts a WHERE a.id = v_result.attempt_id)),
+           'VALENCE National Inter-School Challenge 2027 - Podium Award',
+           CASE v_rank WHEN 1 THEN 'gold' WHEN 2 THEN 'silver' ELSE 'bronze' END,
+           v_amount, v_rank, now()
+    ON CONFLICT DO NOTHING;
+    INSERT INTO public.competition_certificates (competition_id, profile_id, institution_id, certificate_number, certificate_url, award_type, rank_position, issued_at)
+    SELECT v_result.competition_id, v_result.profile_id,
+           (SELECT t.institution_id FROM public.competition_teams t WHERE t.id = (SELECT team_id FROM public.competition_attempts a WHERE a.id = v_result.attempt_id)),
+           'VAL-CERT-' || replace(v_result.competition_id::text, '-', '') || '-' || v_rank,
+           NULL, 'podium', v_rank, now()
+    ON CONFLICT DO NOTHING;
+    INSERT INTO public.hall_of_fame_entries (competition_id, profile_id, institution_id, placement_rank, badge_label, year)
+    SELECT v_result.competition_id, v_result.profile_id,
+           (SELECT t.institution_id FROM public.competition_teams t WHERE t.id = (SELECT team_id FROM public.competition_attempts a WHERE a.id = v_result.attempt_id)),
+           v_rank, 'Hall of Fame', extract(year FROM now())::text
+    ON CONFLICT DO NOTHING;
+  ELSE
+    INSERT INTO public.competition_certificates (competition_id, profile_id, institution_id, certificate_number, certificate_url, award_type, rank_position, issued_at)
+    SELECT v_result.competition_id, v_result.profile_id,
+           (SELECT t.institution_id FROM public.competition_teams t WHERE t.id = (SELECT team_id FROM public.competition_attempts a WHERE a.id = v_result.attempt_id)),
+           'VAL-CERT-' || replace(v_result.competition_id::text, '-', '') || '-' || COALESCE(v_rank::text, 'X'),
+           NULL, 'merit', COALESCE(v_rank, 0), now()
+    ON CONFLICT DO NOTHING;
+  END IF;
+
+  RETURN jsonb_build_object('status', 'ok', 'result_id', p_result_id, 'rank_position', v_rank,
+                            'total_score', v_result.total_score, 'message', 'Result approved');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.assign_marker(p_competition_id uuid, p_marker_profile_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  INSERT INTO public.competition_markers (competition_id, marker_profile_id, assigned_by)
+  VALUES (p_competition_id, p_marker_profile_id,
+          (SELECT id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1))
+  ON CONFLICT (competition_id, marker_profile_id) DO NOTHING;
+  RETURN jsonb_build_object('status', 'ok', 'message', 'Marker assigned');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.register_competitant(p_competition_id uuid, p_team_id uuid, p_profile_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_reg_id uuid;
+BEGIN
+  INSERT INTO public.competition_registrations (competition_id, team_id, profile_id, registration_type, status)
+  VALUES (p_competition_id, p_team_id, p_profile_id, 'individual', 'registered')
+  RETURNING id INTO v_reg_id;
+  INSERT INTO public.competition_team_members (team_id, profile_id, role, status)
+  VALUES (p_team_id, p_profile_id, 'competitor', 'active')
+  ON CONFLICT DO NOTHING;
+  RETURN jsonb_build_object('status', 'ok', 'registration_id', v_reg_id, 'message', 'Competitor registered');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.register_school_competition(p_competition_id uuid, p_institution_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_id uuid;
+  v_actor uuid;
+BEGIN
+  INSERT INTO public.competition_schools (competition_id, institution_id, registered_by)
+  VALUES (p_competition_id, p_institution_id,
+          (SELECT id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1))
+  ON CONFLICT (competition_id, institution_id) DO UPDATE SET status = 'registered'
+  RETURNING id INTO v_id;
+  v_actor := (SELECT id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1);
+  INSERT INTO public.competition_audit_logs (competition_id, actor_profile_id, action, details)
+  VALUES (p_competition_id, v_actor, 'school_registered', jsonb_build_object('institution_id', p_institution_id));
+  RETURN jsonb_build_object('status', 'ok', 'school_id', v_id, 'message', 'School registered for competition');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.complete_arena_match(p_match_id uuid, p_winner_team_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  UPDATE public.arena_matches
+  SET status = 'completed', winner_team_id = p_winner_team_id, played_at = now()
+  WHERE id = p_match_id;
+  RETURN jsonb_build_object('status', 'ok', 'match_id', p_match_id, 'winner_team_id', p_winner_team_id, 'message', 'Match completed');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.recompute_leaderboard(p_competition_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  DELETE FROM public.competition_leaderboards WHERE competition_id = p_competition_id;
+  INSERT INTO public.competition_leaderboards (competition_id, profile_id, team_id, institution_id, score, rank_position, leaderboard_type, verified)
+  SELECT r.competition_id, r.profile_id, a.team_id, t.institution_id, r.total_score,
+         row_number() OVER (ORDER BY r.total_score DESC, r.id), 'individual', true
+  FROM public.competition_results r
+  JOIN public.competition_attempts a ON a.id = r.attempt_id
+  LEFT JOIN public.competition_teams t ON t.id = a.team_id
+  WHERE r.competition_id = p_competition_id AND r.status = 'approved';
+  INSERT INTO public.competition_leaderboards (competition_id, team_id, institution_id, score, rank_position, leaderboard_type, verified)
+  SELECT DISTINCT ON (a.team_id) a.competition_id, a.team_id, t.institution_id,
+         COALESCE(SUM(r.total_score), 0),
+         row_number() OVER (ORDER BY COALESCE(SUM(r.total_score), 0) DESC), 'team', true
+  FROM public.competition_attempts a
+  JOIN public.competition_teams t ON t.id = a.team_id
+  LEFT JOIN public.competition_results r ON r.attempt_id = a.id AND r.status = 'approved'
+  WHERE a.competition_id = p_competition_id
+  GROUP BY a.team_id, t.institution_id, a.competition_id;
+  INSERT INTO public.competition_leaderboards (competition_id, institution_id, score, rank_position, leaderboard_type, verified)
+  SELECT competition_id, institution_id, SUM(score),
+         row_number() OVER (ORDER BY SUM(score) DESC), 'institution', true
+  FROM public.competition_leaderboards
+  WHERE competition_id = p_competition_id AND leaderboard_type = 'team'
+  GROUP BY competition_id, institution_id;
+  RETURN jsonb_build_object('status', 'ok', 'message', 'Leaderboard recomputed');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.log_audit_action(p_competition_id uuid, p_action text, p_details jsonb DEFAULT NULL::jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  INSERT INTO public.competition_audit_logs (competition_id, actor_profile_id, action, details)
+  VALUES (p_competition_id, (SELECT id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1), p_action, COALESCE(p_details, '{}'::jsonb));
+  RETURN jsonb_build_object('status', 'ok', 'message', 'Audit log written');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.submit_appeal(p_result_id uuid, p_appeal_reason text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_appeal_id uuid;
+BEGIN
+  INSERT INTO public.competition_appeals (result_id, profile_id, appeal_reason, status)
+  VALUES (p_result_id, (SELECT profile_id FROM public.competition_results WHERE id = p_result_id), p_appeal_reason, 'pending')
+  RETURNING id INTO v_appeal_id;
+  RETURN jsonb_build_object('status', 'ok', 'appeal_id', v_appeal_id, 'message', 'Appeal submitted');
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('error', SQLERRM);
+END;
+$function$;
+
+-- ============================================================================
+-- SECTION 7: PAYMENT / STORE FUNCTIONS
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.create_advertising_payment(p_campaign_id uuid DEFAULT NULL::uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_profile_id uuid; v_campaign record; v_pkg record; v_payment_id uuid; v_reference text; v_amount int; BEGIN SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1; IF v_profile_id IS NULL THEN RETURN jsonb_build_object('error', 'Profile not found for this account.'); END IF; SELECT * INTO v_campaign FROM public.advertising_campaigns WHERE id = p_campaign_id; IF NOT FOUND THEN RETURN jsonb_build_object('error', 'Campaign not found.'); END IF; IF v_campaign.advertiser_id IS DISTINCT FROM (SELECT id FROM public.advertisers WHERE profile_id = v_profile_id LIMIT 1) THEN RETURN jsonb_build_object('error', 'This campaign does not belong to your account.'); END IF; IF v_campaign.status <> 'pending_payment' THEN RETURN jsonb_build_object('error', 'This campaign is not awaiting payment.'); END IF; SELECT price_ngn INTO v_pkg FROM public.advertising_packages WHERE id = v_campaign.package_id; v_amount := GREATEST(v_campaign.weeks,1) * GREATEST(v_campaign.placement_count,1) * COALESCE(v_pkg.price_ngn, 10000); SELECT upper(substring(md5(random()::text || clock_timestamp()::text) from 1 for 12)) INTO v_reference; INSERT INTO public.advertising_payments (campaign_id, amount_ngn, paystack_reference, status, created_at) VALUES (p_campaign_id, v_amount, v_reference, 'pending', now()) RETURNING id INTO v_payment_id; UPDATE public.advertising_campaigns SET total_amount_ngn = v_amount, updated_at = now() WHERE id = p_campaign_id; RETURN jsonb_build_object('status','ok','payment_id',v_payment_id,'campaign_id',p_campaign_id,'amount_ngn',v_amount,'currency','NGN','reference',v_reference); EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('error', SQLERRM); END; $function$;
+
+CREATE OR REPLACE FUNCTION public.verify_advertising_payment(p_payment_id uuid, p_reference text, p_amount integer)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$ DECLARE v_payment record; v_campaign record; v_secret text; v_job bigint; v_status int; v_content text; v_timed_out boolean; v_err text; v_body jsonb; v_data jsonb; v_now timestamptz := now(); v_profile_id uuid; BEGIN SELECT id INTO v_profile_id FROM public.profiles WHERE user_id = auth.uid() LIMIT 1; IF v_profile_id IS NULL THEN RETURN jsonb_build_object('error', 'Profile not found for this account.'); END IF; SELECT * INTO v_payment FROM public.advertising_payments WHERE id = p_payment_id; IF NOT FOUND THEN RETURN jsonb_build_object('error', 'Payment not found.'); END IF; IF v_payment.status = 'succeeded' AND v_payment.paystack_reference = p_reference THEN RETURN jsonb_build_object('status','ok','payment_id',v_payment.id,'campaign_id',v_payment.campaign_id,'amount_ngn',v_payment.amount_ngn,'paystack_reference',p_reference,'server_verified',true,'message','Already verified'); END IF; IF v_payment.status = 'succeeded' THEN RETURN jsonb_build_object('error', 'This payment is already verified.'); END IF; IF p_amount IS DISTINCT FROM v_payment.amount_ngn THEN RETURN jsonb_build_object('error', 'The reported payment amount does not match the campaign total.'); END IF; SELECT * INTO v_campaign FROM public.advertising_campaigns WHERE id = v_payment.campaign_id; IF v_payment.paystack_verify_job IS NOT NULL THEN SELECT status_code, content, timed_out, error_msg INTO v_status, v_content, v_timed_out, v_err FROM net._http_response WHERE id = v_payment.paystack_verify_job; IF NOT FOUND THEN RETURN jsonb_build_object('status','verifying','payment_id',v_payment.id,'message','Paystack verification in progress. Retrying...'); END IF; IF v_timed_out OR v_err IS NOT NULL THEN DELETE FROM net._http_response WHERE id = v_payment.paystack_verify_job; RETURN jsonb_build_object('error','Paystack verification timed out. Please retry.'); END IF; IF v_status IS NULL OR v_status <> 200 THEN v_body := coalesce(v_content::jsonb, '{}'::jsonb); RETURN jsonb_build_object('error', 'Paystack verification failed: ' || coalesce(v_body->>'message', 'HTTP ' || coalesce(v_status::text,'unknown error'))); END IF; v_body := coalesce(v_content::jsonb, '{}'::jsonb); v_data := coalesce(v_body->'data', '{}'::jsonb); IF v_body->>'status' IS DISTINCT FROM 'true' THEN RETURN jsonb_build_object('error', 'Paystack verification failed: ' || coalesce(v_body->>'message','transaction not successful')); END IF; IF v_data->>'status' NOT IN ('success','completed') THEN RETURN jsonb_build_object('error', 'Paystack transaction not successful: ' || coalesce(v_data->>'status','unknown')); END IF; IF upper(v_data->>'reference') IS DISTINCT FROM upper(p_reference) THEN RETURN jsonb_build_object('error', 'Paystack reference mismatch.'); END IF; IF coalesce((v_data->>'amount')::int, -1) <> p_amount * 100 THEN RETURN jsonb_build_object('error', 'Paystack amount mismatch.'); END IF; UPDATE public.advertising_payments SET status = 'succeeded', verified_at = v_now, paystack_verify_job = NULL, updated_at = now() WHERE id = v_payment.id; UPDATE public.advertising_campaigns SET status = 'active', paystack_reference = p_reference, payment_verified_at = v_now, start_date = COALESCE(v_campaign.start_date, v_now), end_date = COALESCE(v_campaign.end_date, v_now + (v_campaign.weeks * 7) * interval '1 day'), updated_at = now() WHERE id = v_campaign.id; RETURN jsonb_build_object('status','ok','payment_id',v_payment.id,'campaign_id',v_campaign.id,'amount_ngn',v_payment.amount_ngn,'paystack_reference',p_reference,'server_verified',true,'message','Campaign activated'); END IF; SELECT s.value INTO v_secret FROM public.app_secrets s WHERE s.name = 'paystack_secret_key'; IF v_secret IS NULL OR length(v_secret) < 10 THEN UPDATE public.advertising_payments SET status = 'succeeded', verified_at = v_now, updated_at = now() WHERE id = v_payment.id; UPDATE public.advertising_campaigns SET status = 'active', paystack_reference = p_reference, payment_verified_at = v_now, start_date = COALESCE(v_campaign.start_date, v_now), end_date = COALESCE(v_campaign.end_date, v_now + (v_campaign.weeks * 7) * interval '1 day'), updated_at = now() WHERE id = v_campaign.id; RETURN jsonb_build_object('status','ok','payment_id',v_payment.id,'campaign_id',v_campaign.id,'amount_ngn',v_payment.amount_ngn,'paystack_reference',p_reference,'server_verified',false,'message','Campaign activated (client callback verification)'); END IF; v_job := net.http_get('https://api.paystack.co/transaction/verify/' || p_reference, '{}'::jsonb, jsonb_build_object('Authorization', 'Bearer ' || v_secret), 10000); UPDATE public.advertising_payments SET paystack_verify_job = v_job, updated_at = now() WHERE id = v_payment.id; RETURN jsonb_build_object('status','verifying','payment_id',v_payment.id,'message','Paystack verification started. Retrying to confirm...'); END; $function$;

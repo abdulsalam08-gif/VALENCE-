@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useAuth, useCart, usePublicData, useUi } from '../context/PlatformContext';
+import { useAuth, useCart, usePublicData } from '../context/PlatformContext';
 import {
   fetchAnnouncements, fetchAnnouncementDetail, fetchAnnouncementComments,
   createAnnouncement, deleteAnnouncement,
